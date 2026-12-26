@@ -1,0 +1,58 @@
+{
+  "name": "Ethereum",
+  "version": "0.29.0",
+  "scope": "network",
+  "description": "Review your Ethereum wallet, follow bridge transfers and check relay finality with test funds.",
+  "depends": [
+    {
+      "name": "AppStore",
+      "version": "0.29.0"
+    },
+    {
+      "name": "EthRelay",
+      "version": "0.29.0"
+    },
+    {
+      "name": "HttpServer",
+      "version": "0.29.0"
+    },
+    {
+      "name": "Ipfs",
+      "version": "0.29.0"
+    },
+    {
+      "name": "SetCode",
+      "version": "0.29.0"
+    },
+    {
+      "name": "Signing",
+      "version": "0.29.0"
+    },
+    {
+      "name": "Tokens",
+      "version": "0.29.0"
+    },
+    {
+      "name": "Transact",
+      "version": "0.29.0"
+    }
+  ],
+  "accounts": [
+    "eth",
+    "eth+1"
+  ],
+  "services": [
+    "eth",
+    "eth+1"
+  ],
+  "exports": [
+    {
+      "name": "ethbridge",
+      "service": "eth"
+    },
+    {
+      "name": "ethbridge-query",
+      "service": "eth+1"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Ethereum",
+  "summary": "Review your Ethereum wallet, follow bridge transfers and check relay finality with test funds.",
+  "category": "money",
+  "links": {
+    "source": "https://github.com/gofractally/ethereum"
+  }
+}
