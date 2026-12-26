@@ -35,3 +35,17 @@ Make changes and run the tests in this repository. A platform release selects a 
 From the rust directory, run `cargo test --locked --workspace --all-features` with Rust and a C compiler. The portable workspace exercises the native libraries. Use PsiDE for the complete service, plugin and web build.
 
 For a private-chain rehearsal, install the corresponding block relay and the `signhash` contract before the bridge. Signing providers, finality checkpoints and an external node require separate setup. A successful browser test only exercises simulated network replies. Do not use production keys or assets on a TestUsers chain.
+
+## Psibase workspace
+
+The platform mounts this repository at `apps/ethereum/app`. The original
+`apps/ethereum` workspace paths point here. Services and plugin sources are
+shared under `rust/`. Where the SDK needs prepared modules, the native
+compiler uses the corresponding `rust/upstream/` inputs. Keep these
+variants synchronized when changing their interfaces.
+
+`platform/` holds the additional native tests, deployment metadata and
+[workspace guide](platform/README.md). From a configured Psibase checkout
+run `cd apps/ethereum && ./build.sh test` for the native suite. Run
+`tests/walk.sh` only against a disposable development network. The PsiDE
+browser suite is independent of those integration prerequisites.
