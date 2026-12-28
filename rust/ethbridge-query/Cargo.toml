@@ -1,0 +1,21 @@
+[package]
+name = "ethbridge-query"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio = "*"
+psibase = "*"
+psibase_macros = "*"
+psibase_service = "*"
+serde = "*"
+serde_json = "*"
+ethbridge = { path = "../ethbridge" }
+ethrelay = { path = "../ethrelay" }
+ethrelay-core = { path = "../ethrelay-core" }
+signing = { path = "../signing" }

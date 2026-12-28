@@ -10,6 +10,8 @@ import { askHome } from "./lib/ask-home";
 import type { EthPlugin, Methods } from "./lib/plugin";
 import { vaultPages } from "./lib/vault-pages";
 
+import { isInlineDocument } from "./launch";
+import { WalletSignIn } from "./screens/wallet";
 import { routes } from "./routes";
 import "./styles.css";
 
@@ -59,6 +61,10 @@ const Page = ({ plugin, router }: { plugin: EthPlugin; router: ReturnType<typeof
 export const start = () =>
     createRoot(document.getElementById("root")!).render(
         <StrictMode>
-            <Page plugin={clientPlugin<Methods>()} router={createBrowserRouter(routes)} />
+            {isInlineDocument(window.location) ? (
+                <div className="page"><main><WalletSignIn /></main></div>
+            ) : (
+                <Page plugin={clientPlugin<Methods>()} router={createBrowserRouter(routes)} />
+            )}
         </StrictMode>,
     );

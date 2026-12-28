@@ -1,0 +1,15 @@
+[package]
+name = "ethereum-cli-view"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio = "*"
+psibase_client_plugin = "*"
+ethereum-client-api = { path = "../ethereum-client-api" }
+ratatui = "*"

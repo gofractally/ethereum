@@ -1,0 +1,24 @@
+[package]
+name = "ethereum-client-plugin"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ethereum-client-api = { path = "../ethereum-client-api" }
+ethbridge = { path = "../ethbridge" }
+ethrelay-core = { path = "../ethrelay-core" }
+ethbridge-core = { path = "../ethbridge-core" }
+ethrelay-client-api = { path = "../ethrelay-client-api" }
+secp256k1 = "*"
+local-tokens-client-api = { path = "../local-tokens-client-api" }
+anyhow = "*"
+psibase = "*"
+psibase_client_plugin = "*"
+psio = "*"
+serde = "*"
+serde_json = "*"

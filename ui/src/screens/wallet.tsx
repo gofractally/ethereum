@@ -5,7 +5,7 @@ import { serversQuery } from "../generated/servers.pql";
 import { walletQuery } from "../generated/wallet.pql";
 import { useLiveQuery } from "../hooks/use-live-query";
 import { useOwnDeposits } from "../hooks/use-own-deposits";
-import { useSession } from "../hooks/use-session";
+import { type Session, useSession } from "../hooks/use-session";
 import { addressText } from "../lib/address";
 import { unitsOfBytes } from "../lib/coin-amount";
 import { refusalOf, walletOpen, walletRead, walletRemoveToken } from "../lib/plugin";
@@ -72,26 +72,7 @@ export const WalletScreen = () => {
         return onFront(arrive);
     }, [arrive, onFront]);
 
-    if (account === null)
-        return (
-            <div className="card">
-                <div className="row" data-testid="sign-in">
-                    <div className="nm">Sign in to see your own Ethereum: its address, what it holds, and to send.</div>
-                    {/* A link, so that it can be opened in another tab; a plain press goes by the library. */}
-                    <a
-                        className="b"
-                        href={signIn.href}
-                        onClick={(event) => {
-                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-                            event.preventDefault();
-                            signIn.go();
-                        }}
-                    >
-                        Sign in
-                    </a>
-                </div>
-            </div>
-        );
+    if (account === null) return <WalletSignIn signIn={signIn} />;
     if (!shown.data)
         return shown.error ? (
             <Failed words={shown.error} onRead={shown.retry} />
@@ -306,3 +287,31 @@ export const WalletScreen = () => {
         </>
     );
 };
+
+
+/** The sign-in action is only available from a hosted wallet. */
+export const WalletSignIn = ({ signIn }: { signIn?: Session["signIn"] }) => (
+    <div className="card">
+        <div className="row" data-testid="sign-in">
+            {signIn ? (
+                <>
+                    <div className="nm">Sign in to see your own Ethereum: its address, what it holds, and to send.</div>
+                    {/* A link, so that it can be opened in another tab; a plain press goes by the library. */}
+                    <a
+                        className="b"
+                        href={signIn.href}
+                        onClick={(event) => {
+                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                            event.preventDefault();
+                            signIn.go();
+                        }}
+                    >
+                        Sign in
+                    </a>
+                </>
+            ) : (
+                <div className="nm">Open Ethereum in Home and sign in to see your address and balance.</div>
+            )}
+        </div>
+    </div>
+);

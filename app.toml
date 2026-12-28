@@ -1,0 +1,27 @@
+account = "eth"
+
+[service]
+source = "rust/ethbridge"
+
+[query]
+source = "rust/ethbridge-query"
+
+[plugin]
+source = "rust/ethereum-client-plugin"
+
+[cli]
+source = "rust/ethereum-cli-view"
+
+[pages]
+source = "site"
+entry = "ui/src/main.tsx"
+single-page = true
+
+[pages.policy]
+style-src = "'self'"
+
+[dependencies]
+"ethrelay" = "says which Ethereum blocks are final; a deposit's and a payment's proof is checked against it"
+"signhash" = "the three providers' keys that control the vault on Ethereum, and their signatures of each batch"
+"tokens" = "the bridge's token: issued for a proven deposit, held for each account, retired when ETH is paid out"
+"transact" = "the claims of the transaction an action runs in, and the chain's clock"

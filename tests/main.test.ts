@@ -2,7 +2,7 @@
 import { suite } from "./spec";
 const { describe, expect, it } = suite("main");
 
-import { launch } from "../ui/src/launch";
+import { isInlineDocument, launch } from "../ui/src/launch";
 
 const started: string[] = [];
 type Played = {
@@ -79,6 +79,13 @@ const load = async (played: Played) => {
 };
 
 describe("the Ethereum app's page, opened", () => {
+    it("only the inline document requires Home before opening the wallet", () => {
+        expect(isInlineDocument(new URL("about:srcdoc"))).toBe(true);
+        expect(isInlineDocument(new URL("about:blank"))).toBe(false);
+        expect(isInlineDocument(new URL("https://eth.psibase.example:8080/relay?next=about:srcdoc"))).toBe(false);
+        expect(isInlineDocument(new URL("http://localhost:5173/relay"))).toBe(false);
+    });
+
     it("at its own address, as the top of a tab: hands the tab to Home at the same place, and does nothing more", async () => {
         const played = play("https://eth.psibase.example:8080/relay?from=bridge&note=two+words#here");
         expect(await load(played)).toEqual(["location.replace(https://home.psibase.example:8080/@eth/relay?from=bridge&note=two+words#here)"]);
