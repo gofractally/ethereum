@@ -30,7 +30,7 @@
 //! agree with (its network, its period and that period's committee, the
 //! next one's, its finalized block), as the relay answers it. Anybody's to
 //! read. It is another app's: its three roots are bytes here (`Hash`),
-//! whatever the relay keeps them as; its network is the relay's own text.
+//! whatever the relay keeps them as; its network is a selectable schedule.
 //!
 //! AN ADDRESS OR A HASH IS BYTES here as in the service's rows and events,
 //! not text: the scalars `Address` (20 bytes), `Hash` (32), `Signature`
@@ -332,9 +332,8 @@ fn batch_said(row: &ethbridge::Batch, signers: &[[u8; 20]; 3]) -> Batch {
 /// does not say these.)
 #[derive(psio::GraphqlObject)]
 pub struct RelayHeld {
-    /// The Ethereum network the relay follows, as it keeps it: JSON, its
-    /// genesis validators root, its genesis time and its fork schedule.
-    pub network: String,
+    /// The network and fork schedule used to verify finality.
+    pub network: RelayNetwork,
     /// The sync-committee period the relay is in.
     pub period: u64,
     /// The root of that period's committee.
@@ -345,6 +344,20 @@ pub struct RelayHeld {
     /// The finalized beacon block the relay holds: its slot and its root.
     pub slot: u64,
     pub root: Hash,
+}
+
+#[derive(psio::GraphqlObject)]
+pub struct RelayNetwork {
+    pub genesis_root: String,
+    pub genesis_time: u64,
+    pub forks: Vec<RelayFork>,
+}
+
+#[derive(psio::GraphqlObject)]
+pub struct RelayFork {
+    pub epoch: u64,
+    pub version: String,
+    pub layout: String,
 }
 
 /// A root of the relay's, which keeps it as 64 hex digits: its 32 bytes.
@@ -542,7 +555,19 @@ impl Query {
             return Ok(None);
         };
         Ok(Some(RelayHeld {
-            network: held.network,
+            network: RelayNetwork {
+                genesis_root: held.network.genesis_root,
+                genesis_time: held.network.genesis_time,
+                forks: held.network.forks.into_iter().map(|f| RelayFork {
+                    epoch: f.epoch,
+                    version: f.version,
+                    layout: match f.layout {
+                        ethrelay_core::Layout::Deneb => "Deneb",
+                        ethrelay_core::Layout::Electra => "Electra",
+                        ethrelay_core::Layout::Gloas => "Gloas",
+                    }.into(),
+                }).collect(),
+            },
             period: held.period,
             current: root_of(&held.current)?,
             next: held.next.as_deref().map(root_of).transpose()?,

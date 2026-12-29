@@ -799,7 +799,7 @@ fn credit(token: u32, owner: AccountNumber, n: u64, memo: &str) {
 }
 /// A log this transaction carries the validator's claim of (it was proven
 /// to be in a receipt of the root the fact names).
-fn claimed(fact: &str) -> eth::ReceiptFact {
+fn claimed(fact: &eth::Fact) -> eth::ReceiptFact {
     let eth::Fact::Receipt(f) = ethrelay::evidence(fact) else {
         panic!("Receipt evidence required")
     };
@@ -815,7 +815,7 @@ fn anchored(block: &str, f: &eth::ReceiptFact) -> Hash {
     );
     must(eth::bytes::<32>(block))
 }
-fn receipt(block: &str, fact: &str) -> (eth::ReceiptFact, Hash) {
+fn receipt(block: &str, fact: &eth::Fact) -> (eth::ReceiptFact, Hash) {
     let f = claimed(fact);
     let block = anchored(block, &f);
     (f, block)
@@ -926,8 +926,8 @@ pub mod service {
         deployment: Hash,
         vault: EthAddress,
         block: String,
-        account_fact: String,
-        configured_fact: String,
+        account_fact: eth::Fact,
+        configured_fact: eth::Fact,
         treasury: AccountNumber,
         batch_size: u32,
         withdrawal_fee: u64,
@@ -1039,9 +1039,9 @@ pub mod service {
     /// account names it, once, with the token service's `setName`), and
     /// answers the token's number.
     #[action]
-    fn register(block: String, fact_json: String) -> u32 {
+    fn register(block: String, fact: eth::Fact) -> u32 {
         let c = live();
-        let (f, _) = receipt(&block, &fact_json);
+        let (f, _) = receipt(&block, &fact);
         let r = must(bridge::registered(&f, &c.vault));
         assert!(
             coin_of(&r.coin).is_none(),
@@ -1076,12 +1076,12 @@ pub mod service {
     /// the coin's token; all but the fee are then held for the account the
     /// deposit names, and the fee is the treasury's and the publisher's.
     #[action]
-    fn deposit(block: String, fact_json: String) {
+    fn deposit(block: String, fact: eth::Fact) {
         let c = config();
         assert!(!c.paused, "ETH bridge paused");
         // (Asked before the relay is: a deposit that was credited is
         // refused in these words whatever else is the matter.)
-        let f = claimed(&fact_json);
+        let f = claimed(&fact);
         let d = must(bridge::deposit(&f, &c.vault));
         assert!(!is_credited(d.id), "ETH deposit already credited");
         let _ = ethrelay::Wrapper::call().assertLive();
@@ -1315,7 +1315,7 @@ pub mod service {
     /// receiver to collect there (`claimFor`), which the bridge has no
     /// further part in.
     #[action]
-    fn complete(batch: u64, block: String, fact_json: String) {
+    fn complete(batch: u64, block: String, fact: eth::Fact) {
         let mut c = live();
         let mut b = BatchTable::read()
             .get_index_pk()
@@ -1327,7 +1327,7 @@ pub mod service {
             "ETH batch already completed"
         );
         assert_eq!(c.active, Some(batch), "ETH batch nonce mismatch");
-        let (f, block) = receipt(&block, &fact_json);
+        let (f, block) = receipt(&block, &fact);
         let (nonce, hash) = must(bridge::completed(&f, &c.vault));
         assert_eq!(
             (nonce, hash),
@@ -1373,14 +1373,14 @@ pub mod service {
     }
     /// Permissionless relay coordination under this app's native wallet namespace.
     #[action]
-    fn relay(fact_json: String, child: Option<String>) {
-        match ethrelay::evidence(&fact_json) {
+    fn relay(fact: eth::Fact, child: Option<String>) {
+        match ethrelay::evidence(&fact) {
             eth::Fact::Update(_) => {
                 assert!(child.is_none(), "Unexpected relay child");
-                ethrelay::Wrapper::call().update(fact_json);
+                ethrelay::Wrapper::call().update(fact);
             }
             eth::Fact::Header(_) => ethrelay::Wrapper::call()
-                .backfill(child.expect("Authenticated child required"), fact_json),
+                .backfill(child.expect("Authenticated child required"), fact),
             _ => panic!("Unsupported relay evidence"),
         }
     }

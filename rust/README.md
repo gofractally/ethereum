@@ -1,11 +1,30 @@
 # Native tests
 
-From this directory run the following command with Rust 1.100 and a C toolchain.
+Run from the Ethereum repository root with Rust 1.100, Git and a C compiler.
+Point the runner at the PSIO crate in the checkout prepared by Psibase.
 
 ```sh
-cargo test --locked --workspace --all-features
+tools/check-native.sh "$PSIBASE/external/psio/rust/psio"
 ```
 
-These tests exercise the local bridge, relay and signing rules with test vectors. The first run needs the locked registry packages or a populated Cargo cache. No chain, account, private credentials or Psibase checkout is required. The client interface, chain services and browser tests use PsiDE and the project manifest one directory above.
+For a standalone checkout, only the pinned PSIO source is required.
 
-The full native suite enables the BLS verifier and checks the saved relay and vault evidence against the fixture generator. The Ethereum app uses the deployed relay for verification.
+```sh
+git clone https://github.com/gofractally/psio.git ../psio
+git -C ../psio checkout --detach c9504032f069cdb49c6d6b7f6cf6a7add4a0413d
+tools/check-native.sh ../psio/rust/psio
+```
+
+The pin matches Psibase `7c5cb13a14bc1841c935dbe57b0d503233a7c828`.
+The runner checks the pin and the two local crates, then supplies a Cargo
+path override for `psio`. It runs `cargo test --locked --workspace --all-features`
+without changing the manifests PsiDE uses. The first run needs access to
+the locked registry crates or a populated Cargo cache. Set
+`CARGO_NET_OFFLINE=true` to require cached crates. By default the runner
+removes its temporary build directory on exit. Set `CARGO_TARGET_DIR` to
+an absolute path outside the project to reuse compiled artifacts.
+
+The native workspace covers bridge rules, relay proof verification, signing
+and the fixture generator. The tests use local vectors, including saved
+mainnet and Sepolia evidence. They need no running chain, account or private
+credentials. Use PsiDE for the service, plugin and browser tests.

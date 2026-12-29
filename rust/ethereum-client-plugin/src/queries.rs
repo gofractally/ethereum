@@ -51,7 +51,7 @@ pub const BATCH_FIELDS: &str = "{ batch { nonce status gathered made settled blo
 pub const MAX_CREDITED: usize = 32;
 /// The fields of what the relay holds that a proof of finality must
 /// agree with (`relay`; the query service asks the relay).
-pub const RELAY_FIELDS: &str = "{ network period current next slot root }";
+pub const RELAY_FIELDS: &str = "{ network { genesis_root genesis_time forks { epoch version layout } } period current next slot root }";
 
 /// The query of what is `owner`'s own. `owner` is an account's name: the
 /// caller holds it to letters, digits and `-` before it is written here.
@@ -427,13 +427,29 @@ pub fn credited_of(text: &str) -> Result<Vec<bool>, String> {
     data_of::<Data>(text).map(|data| data.credited)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RelayNetwork {
+    pub genesis_root: String,
+    #[serde(deserialize_with = "u64_said")]
+    pub genesis_time: u64,
+    pub forks: Vec<RelayFork>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RelayFork {
+    #[serde(deserialize_with = "u64_said")]
+    pub epoch: u64,
+    pub version: String,
+    pub layout: ethrelay_core::Layout,
+}
+
 /// What the relay holds that a proof of finality must agree with: its
-/// network's rules as it was given them (JSON), the sync-committee period
+/// network's rules as a typed schedule, the sync-committee period
 /// it is in, the root of that period's committee and of the next one (if
 /// it was shown it), and the finalized block it holds (slot and root).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RelayHeld {
-    pub network: String,
+    pub network: RelayNetwork,
     #[serde(deserialize_with = "u64_said")]
     pub period: u64,
     #[serde(deserialize_with = "hex_said")]

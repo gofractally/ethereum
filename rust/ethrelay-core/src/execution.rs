@@ -117,30 +117,49 @@ pub fn trie_value(root: Hash, key: &[u8], proof: &[String]) -> Result<Vec<u8>> {
         nodes.iter().map(Vec::len).sum::<usize>() <= 131072,
         "Trie proof byte limit",
     )?;
+    Ok(trie_bytes(root, key, nodes.iter().map(Vec::as_slice))?.to_vec())
+}
+fn trie_bytes<'a>(
+    root: Hash,
+    key: &[u8],
+    mut nodes: impl ExactSizeIterator<Item = &'a [u8]>,
+) -> Result<&'a [u8]> {
+    ensure(
+        nodes.len() > 0 && nodes.len() <= 64,
+        "Trie proof node limit",
+    )?;
+    let mut total = 0;
     let path = nibble(key);
     let mut position = 0;
-    let mut index = 0;
-    let mut expected = root.to_vec();
+    let mut expected: Option<&[u8]> = None;
     for _ in 0..128 {
-        let data = if expected.len() == 32 {
-            let n = nodes.get(index).ok_or("Missing trie node")?;
-            index += 1;
-            ensure(keccak(n).as_slice() == expected, "Trie node hash mismatch")?;
-            n.clone()
+        // Embedded children are slices of a borrowed node. Following a
+        // hashed reference consumes exactly one supplied node.
+        let data = if expected.is_none_or(|s| s.len() == 32) {
+            let n = nodes.next().ok_or("Missing trie node")?;
+            ensure(n.len() <= 32768, "Trie node size limit")?;
+            total += n.len();
+            ensure(total <= 131072, "Trie proof byte limit")?;
+            ensure(
+                keccak(n).as_slice() == expected.unwrap_or(&root),
+                "Trie node hash mismatch",
+            )?;
+            n
         } else {
+            let expected = expected.expect("embedded child");
             ensure(
                 !expected.is_empty() && expected.len() < 32,
                 "Invalid trie child reference",
             )?;
-            expected.clone()
+            expected
         };
-        let fields = list(exact(&data)?, 17)?;
+        let fields = list(exact(data)?, 17)?;
         let next = if fields.len() == 17 {
             if position == path.len() {
-                ensure(index == nodes.len(), "Unused trie proof nodes")?;
+                ensure(nodes.len() == 0, "Unused trie proof nodes")?;
                 let v = raw(fields[16])?;
                 ensure(!v.is_empty(), "Trie value absent")?;
-                return Ok(v.to_vec());
+                return Ok(v);
             }
             let child = fields[path[position] as usize];
             position += 1;
@@ -164,22 +183,22 @@ pub fn trie_value(root: Hash, key: &[u8], proof: &[String]) -> Result<Vec<u8>> {
             position += suffix.len();
             if flags & 2 != 0 {
                 ensure(
-                    position == path.len() && index == nodes.len(),
+                    position == path.len() && nodes.len() == 0,
                     "Trie leaf does not consume key/proof",
                 )?;
-                return Ok(raw(fields[1])?.to_vec());
+                return raw(fields[1]);
             }
             ensure(!suffix.is_empty(), "Empty trie extension")?;
             fields[1]
         };
-        expected = if next.list {
+        expected = Some(if next.list {
             ensure(next.raw.len() < 32, "Oversized embedded trie node")?;
-            next.raw.to_vec()
+            next.raw
         } else {
             let r = raw(next)?;
             ensure(r.len() == 32, "Missing or noncanonical hashed trie child")?;
-            r.to_vec()
-        };
+            r
+        });
     }
     Err("Trie traversal limit".into())
 }
@@ -187,7 +206,11 @@ pub fn execution_header(encoded: &str) -> Result<ExecutionFact> {
     ensure(encoded.len() <= 4096, "Execution header size limit")?;
     let data =
         hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded)).map_err(|e| e.to_string())?;
-    let f = list(exact(&data)?, 32)?;
+    header_bytes(&data)
+}
+pub(super) fn header_bytes(data: &[u8]) -> Result<ExecutionFact> {
+    ensure(data.len() <= 2048, "Execution header size limit")?;
+    let f = list(exact(data)?, 32)?;
     // 15 members before London, then 16 (London), 17 (Shanghai), 20
     // (Cancun), 21 (Prague) and 23 (Amsterdam, which comes with Gloas: the
     // block access list's hash, then the slot number, as Sepolia's headers
@@ -198,7 +221,7 @@ pub fn execution_header(encoded: &str) -> Result<ExecutionFact> {
         "Unsupported execution header layout",
     )?;
     Ok(ExecutionFact {
-        block_hash: hex(keccak(&data)),
+        block_hash: hex(keccak(data)),
         parent_hash: hex(fixed::<32>(f[0])?),
         state_root: hex(fixed::<32>(f[3])?),
         receipts_root: hex(fixed::<32>(f[5])?),
@@ -213,8 +236,19 @@ pub struct ReceiptProof {
     pub log_index: u32,
     pub nodes: Vec<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    Clone,
+    Debug,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+)]
 pub struct ReceiptFact {
     pub receipts_root: String,
     pub transaction_index: u64,
@@ -225,53 +259,58 @@ pub struct ReceiptFact {
 }
 impl ReceiptProof {
     pub fn check(&self) -> Result<ReceiptFact> {
-        ensure(
-            self.transaction_index <= 1_000_000 && self.log_index < 1024,
-            "Receipt position limit",
-        )?;
-        let receipt = trie_value(
-            bytes(&self.receipts_root)?,
-            &key_rlp(self.transaction_index),
-            &self.nodes,
-        )?;
-        ensure(!receipt.is_empty(), "Empty receipt")?;
-        let payload = if receipt[0] < 0x80 {
-            ensure((1..=4).contains(&receipt[0]), "Unsupported typed receipt")?;
-            &receipt[1..]
-        } else {
-            receipt.as_slice()
-        };
-        let f = list(exact(payload)?, 4)?;
-        ensure(
-            f.len() == 4 && number(f[0])? == 1,
-            "Failed or malformed receipt",
-        )?;
-        let _ = number(f[1])?;
-        let _ = fixed::<256>(f[2])?;
-        let logs = list(f[3], 1024)?;
-        let log = list(
-            *logs
-                .get(self.log_index as usize)
-                .ok_or("Missing receipt log")?,
-            3,
-        )?;
-        ensure(log.len() == 3, "Invalid receipt log")?;
-        let address = fixed::<20>(log[0])?;
-        let topics = list(log[1], 4)?
-            .into_iter()
-            .map(|t| Ok(hex(fixed::<32>(t)?)))
-            .collect::<Result<Vec<_>>>()?;
-        let data = raw(log[2])?;
-        ensure(data.len() <= 8192, "Receipt log data limit")?;
-        Ok(ReceiptFact {
-            receipts_root: hex(bytes::<32>(&self.receipts_root)?),
-            transaction_index: self.transaction_index,
-            log_index: self.log_index,
-            address: hex(address),
-            topics,
-            data: hex(data),
-        })
+        match Witness::Receipt(self.clone()).check()? {
+            Fact::Receipt(f) => Ok(f),
+            _ => unreachable!(),
+        }
     }
+}
+pub(super) fn receipt<'a>(
+    root: Hash,
+    transaction_index: u64,
+    log_index: u32,
+    nodes: impl ExactSizeIterator<Item = &'a [u8]>,
+) -> Result<ReceiptFact> {
+    ensure(
+        transaction_index <= 1_000_000 && log_index < 1024,
+        "Receipt position limit",
+    )?;
+    let receipt = trie_bytes(root, &key_rlp(transaction_index), nodes)?;
+    ensure(!receipt.is_empty(), "Empty receipt")?;
+    let payload = if receipt[0] < 0x80 {
+        ensure((1..=4).contains(&receipt[0]), "Unsupported typed receipt")?;
+        &receipt[1..]
+    } else {
+        receipt
+    };
+    let f = list(exact(payload)?, 4)?;
+    ensure(
+        f.len() == 4 && number(f[0])? == 1,
+        "Failed or malformed receipt",
+    )?;
+    let _ = number(f[1])?;
+    let _ = fixed::<256>(f[2])?;
+    let logs = list(f[3], 1024)?;
+    let log = list(
+        *logs.get(log_index as usize).ok_or("Missing receipt log")?,
+        3,
+    )?;
+    ensure(log.len() == 3, "Invalid receipt log")?;
+    let address = fixed::<20>(log[0])?;
+    let topics = list(log[1], 4)?
+        .into_iter()
+        .map(|t| Ok(hex(fixed::<32>(t)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let data = raw(log[2])?;
+    ensure(data.len() <= 8192, "Receipt log data limit")?;
+    Ok(ReceiptFact {
+        receipts_root: hex(root),
+        transaction_index,
+        log_index,
+        address: hex(address),
+        topics,
+        data: hex(data),
+    })
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -280,8 +319,19 @@ pub struct AccountProof {
     pub address: String,
     pub nodes: Vec<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    Clone,
+    Debug,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+)]
 pub struct AccountFact {
     pub state_root: String,
     pub address: String,
@@ -292,24 +342,33 @@ pub struct AccountFact {
 }
 impl AccountProof {
     pub fn check(&self) -> Result<AccountFact> {
-        let address = bytes::<20>(&self.address)?;
-        let data = trie_value(bytes(&self.state_root)?, &keccak(&address), &self.nodes)?;
-        let f = list(exact(&data)?, 4)?;
-        ensure(f.len() == 4, "Invalid account RLP")?;
-        let balance = raw(f[1])?;
-        ensure(
-            balance.len() <= 32 && (balance.is_empty() || balance[0] != 0),
-            "Invalid account balance",
-        )?;
-        let mut padded = [0; 32];
-        padded[32 - balance.len()..].copy_from_slice(balance);
-        Ok(AccountFact {
-            state_root: hex(bytes::<32>(&self.state_root)?),
-            address: hex(address),
-            nonce: number(f[0])?,
-            balance: hex(padded),
-            storage_root: hex(fixed::<32>(f[2])?),
-            code_hash: hex(fixed::<32>(f[3])?),
-        })
+        match Witness::Account(self.clone()).check()? {
+            Fact::Account(f) => Ok(f),
+            _ => unreachable!(),
+        }
     }
+}
+pub(super) fn account<'a>(
+    root: Hash,
+    address: [u8; 20],
+    nodes: impl ExactSizeIterator<Item = &'a [u8]>,
+) -> Result<AccountFact> {
+    let data = trie_bytes(root, &keccak(&address), nodes)?;
+    let f = list(exact(data)?, 4)?;
+    ensure(f.len() == 4, "Invalid account RLP")?;
+    let balance = raw(f[1])?;
+    ensure(
+        balance.len() <= 32 && (balance.is_empty() || balance[0] != 0),
+        "Invalid account balance",
+    )?;
+    let mut padded = [0; 32];
+    padded[32 - balance.len()..].copy_from_slice(balance);
+    Ok(AccountFact {
+        state_root: hex(root),
+        address: hex(address),
+        nonce: number(f[0])?,
+        balance: hex(padded),
+        storage_root: hex(fixed::<32>(f[2])?),
+        code_hash: hex(fixed::<32>(f[3])?),
+    })
 }

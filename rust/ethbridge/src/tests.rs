@@ -3,12 +3,12 @@ use super::*;
 use serde_json::{json, Value};
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
-        "../../../eth-relay/core/fixtures/relay-fixture.json"
+        "../../ethrelay-core/fixtures/relay-fixture.json"
     ))
     .unwrap()
 }
-fn fact(f: &Value, name: &str) -> String {
-    serde_json::to_string(&f["proofs"][name]["fact"]).unwrap()
+fn fact(f: &Value, name: &str) -> eth::Fact {
+    serde_json::from_value(f["proofs"][name]["fact"].clone()).unwrap()
 }
 fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTrace {
     let mut trx = Transaction {
@@ -18,13 +18,14 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
     let mut witnesses = vec![];
     for p in proofs {
         trx.claims.push(Claim {
-            service: ethrelay::validator(),
+            verifier: chain.code_hash_of(ethrelay::validator()).expect("missing relay validator"),
             rawData: eth::bytes::<32>(p["claim"].as_str().unwrap())
                 .unwrap()
                 .to_vec()
                 .into(),
         });
-        witnesses.push(serde_json::to_vec(&p["witness"]).unwrap().into());
+        let witness: eth::Witness = serde_json::from_value(p["witness"].clone()).unwrap();
+        witnesses.push(witness.proof().unwrap().into());
     }
     // Distinct transactions must reach the application's permanent replay guards.
     // Reusing the same TAPOS would only exercise Transact's duplicate cache.
@@ -65,7 +66,7 @@ fn at(chain: &Chain, slot: u64) {
 fn boot(chain: &Chain, f: &Value) -> Result<(), Error> {
     at(chain, 9001);
     let action = ethrelay::Wrapper::pack_from(ethrelay::SERVICE).init(
-        serde_json::to_string(&f["network"]).unwrap(),
+        serde_json::from_value(f["network"].clone()).unwrap(),
         f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
             .as_str()
             .unwrap()
@@ -84,7 +85,7 @@ fn proof_rejection_and_objective_commitment_binding(chain: Chain) -> Result<(), 
     at(&chain, 9001);
     let init = || {
         ethrelay::Wrapper::pack_from(ethrelay::SERVICE).init(
-            serde_json::to_string(&f["network"]).unwrap(),
+            serde_json::from_value(f["network"].clone()).unwrap(),
             f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
                 .as_str()
                 .unwrap()
@@ -445,7 +446,7 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
             chain,
             SERVICE,
             None,
-            "{ relay { network period current next slot root } }",
+            "{ relay { network { genesis_root genesis_time forks { epoch version layout } } period current next slot root } }",
         );
         assert!(!refused(&reply), "{reply}");
         reply["data"]["relay"].clone()
@@ -454,10 +455,9 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
     boot(&chain, &f)?;
     let checkpoint = &f["proofs"]["bootstrap"]["fact"]["fact"];
     let relay = said(&chain);
-    // (The very text the relay keeps: the same network, and the hash of
-    // it is the one every fact of this network carries.)
-    let network: eth::Network = serde_json::from_str(relay["network"].as_str().unwrap()).unwrap();
-    assert_eq!(serde_json::to_value(&network).unwrap(), f["network"]);
+    let network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
+    assert_eq!(relay["network"]["genesis_root"], network.genesis_root);
+    assert_eq!(number(&relay["network"]["genesis_time"]), network.genesis_time);
     assert_eq!(json!(network.root()), checkpoint["network"]);
     assert_eq!(
         (number(&relay["period"]), number(&relay["slot"])),
@@ -494,7 +494,14 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
     let held = plugin::relay_of(&reply.to_string())
         .unwrap_or_else(|e| panic!("{e}: {reply}"))
         .expect("the relay is set up");
-    assert_eq!(json!(held.network), relay["network"]);
+    assert_eq!(held.network.genesis_root, network.genesis_root);
+    assert_eq!(held.network.genesis_time, network.genesis_time);
+    assert_eq!(held.network.forks.len(), network.forks.len());
+    for (actual, expected) in held.network.forks.iter().zip(&network.forks) {
+        assert_eq!(actual.epoch, expected.epoch);
+        assert_eq!(actual.version, expected.version);
+        assert_eq!(actual.layout, expected.layout);
+    }
     assert_eq!((held.period, held.slot), (9000 / eth::PERIOD, 9010));
     assert_eq!(held.current, hex_of(&relay["current"]));
     assert_eq!(held.next, Some(hex_of(&relay["next"])));
@@ -573,7 +580,7 @@ fn ask_through(chain: &Chain, app: AccountNumber, token: &str, query: &str) -> V
 /// test below asks the real query service with them, and applies the
 /// events the service really emitted with them.
 #[allow(dead_code)]
-#[path = "../../client-plugin/src/queries.rs"]
+#[path = "../../ethereum-client-plugin/src/queries.rs"]
 mod plugin;
 
 /// ONE THING THE SCENARIO DID that the bridge says something of.

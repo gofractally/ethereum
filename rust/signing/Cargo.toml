@@ -14,5 +14,7 @@ psibase = "*"
 psibase_macros = "*"
 psibase_service = "*"
 serde = "*"
-serde_json = "*"
 signing-core = { path = "../signing-core" }
+
+[dev-dependencies]
+serde_json = "*"

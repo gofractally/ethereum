@@ -374,12 +374,12 @@ pub struct Proof {
     pub method: &'static str,
     /// Its arguments, packed as the service takes them.
     pub args: Vec<u8>,
-    /// The fact, as the relay's JSON: what the action carries, and what
+    /// The typed relay fact: what the action carries, and what
     /// the relay's plugin is handed with the proof.
-    pub fact: String,
+    pub fact: ethrelay_core::Fact,
     /// The claim the relay's validator (`ethrelay+255`) checks: the fact's commitment, 32 bytes.
     pub claim: Vec<u8>,
-    /// The proof for it: the witness, as JSON.
+    /// The proof for it: the binary PSSZ witness.
     pub proof: Vec<u8>,
     /// What was published, in words.
     pub text: String,
@@ -470,7 +470,7 @@ pub fn may_register(text: &str) -> bool {
 
 /// Reads one step (`{"fact", "witness", "block"?, "batch"?, "child"?}`)
 /// into the action and the evidence. The fact is read and written back by
-/// the code the bridge's service reads it with (`ethrelay-core`), so the
+/// the same type as the bridge service (`ethrelay-core`), so the
 /// claim here is the claim the action will look for. Nothing of the
 /// witness is checked here beyond its kind and size: that is
 /// the relay's validator (`ethrelay+255`)'s work, on the chain.
@@ -484,14 +484,13 @@ pub fn may_register(text: &str) -> bool {
 /// sent for it.
 pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result<Proof> {
     use ethrelay_core::Fact;
-    // The witness is carried, not read: only its kind is looked at (its
-    // content is the relay's validator (`ethrelay+255`)'s to read, and a typed copy of every
-    // witness's shape would be most of this module).
+    // Read the external proof format once at import. The relay and
+    // bridge receive the same typed fact and a binary witness.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Step {
         fact: Fact,
-        witness: serde_json::Value,
+        witness: ethrelay_core::Witness,
         block: Option<String>,
         batch: Option<u64>,
         child: Option<String>,
@@ -501,21 +500,17 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
             "this is not a proof step (a fact and its witness, as JSON): {e}"
         ))
     })?;
-    let kind =
-        match &step.fact {
-            Fact::Update(_) => "Update",
-            Fact::Header(_) => "Header",
-            Fact::Receipt(_) => "Receipt",
-            Fact::Bootstrap(_) | Fact::Account(_) => return Err(Error::new(
-                "this proof sets the bridge up: it is its operator's to publish, not a client's",
-            )),
-        };
-    if step.witness.get("kind").and_then(|k| k.as_str()) != Some(kind)
-        || step.witness.get("witness").is_none()
-    {
-        return Err(Error::new("the witness is not of the fact's kind"));
+    use ethrelay_core::Witness;
+    match (&step.fact, &step.witness) {
+        (Fact::Update(_), Witness::Update(_))
+        | (Fact::Header(_), Witness::Header(_))
+        | (Fact::Receipt(_), Witness::Receipt(_)) => {}
+        (Fact::Bootstrap(_) | Fact::Account(_), _) => return Err(Error::new(
+            "this proof sets the bridge up: it is its operator's to publish, not a client's",
+        )),
+        _ => return Err(Error::new("the witness is not of the fact's kind")),
     }
-    let proof = serde_json::to_vec(&step.witness).map_err(|e| Error::new(e.to_string()))?;
+    let proof = step.witness.proof().map_err(Error::new)?;
     if proof.len() > ethrelay_core::MAX_WITNESS {
         return Err(Error::new(format!(
             "a witness is at most {} bytes: this one is {}",
@@ -523,21 +518,20 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
             proof.len()
         )));
     }
-    let fact_json = serde_json::to_string(&step.fact).map_err(|e| Error::new(e.to_string()))?;
-    if fact_json.len() > MAX_FACT {
+    let fact_len = psio::to_pssz(&step.fact).len();
+    if fact_len > MAX_FACT {
         return Err(Error::new(format!(
             "a fact is at most {MAX_FACT} bytes: this one is {}",
-            fact_json.len()
+            fact_len
         )));
     }
-    if proof.len() + fact_json.len() > MAX_STEP {
+    if proof.len() + fact_len > MAX_STEP {
         return Err(Error::new(format!(
             "a proof step is at most {MAX_STEP} bytes"
         )));
     }
     let claim = step.fact.commitment().to_vec();
-    // (The action's arguments take the text; the relay's plugin is handed the same.)
-    let fact = fact_json.clone();
+    let fact = step.fact.clone();
     let hash = |text: &str, what: &str| -> Result<String> {
         let hex = text.strip_prefix("0x").unwrap_or(text);
         if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -558,10 +552,10 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
                     "a finality update names no block, batch or child",
                 ));
             }
-            // The service's `relay(fact_json: String, child: Option<String>)`.
+            // The service's `relay(fact: Fact, child: Option<String>)`.
             (
                 "relay",
-                psio::to_pssz(&(fact_json, None::<String>)),
+                psio::to_pssz(&(&step.fact, None::<String>)),
                 format!(
                     "Ethereum finality published: slot {} ({carried})",
                     update.finalized_slot
@@ -579,7 +573,7 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
                 .transpose()?;
             (
                 "relay",
-                psio::to_pssz(&(fact_json, child)),
+                psio::to_pssz(&(&step.fact, child)),
                 format!(
                     "Ethereum block {} published ({carried})",
                     header.block_number
@@ -606,13 +600,13 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
                 _ => false,
             };
             match (step.batch, &step.fact) {
-                // The service's `complete(batch: u64, block: String, fact_json: String)`.
+                // The service's `complete(batch: u64, block: String, fact: Fact)`.
                 (Some(batch), _) => (
                     "complete",
-                    psio::to_pssz(&(batch, block, fact_json)),
+                    psio::to_pssz(&(batch, block, &step.fact)),
                     format!("Batch {batch}'s execution on Ethereum published ({carried})"),
                 ),
-                // The service's `register(block: String, fact_json: String)`.
+                // The service's `register(block: String, fact: Fact)`.
                 (None, Fact::Receipt(fact)) if registered => {
                     let vault = vault.ok_or_else(|| {
                         Error::new(
@@ -626,17 +620,17 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
                     })?;
                     (
                         "register",
-                        psio::to_pssz(&(block, fact_json)),
+                        psio::to_pssz(&(block, &step.fact)),
                         format!(
                             "The vault's registration of the coin at 0x{} published ({carried})",
                             queries::hex(&coin.coin)
                         ),
                     )
                 }
-                // The service's `deposit(block: String, fact_json: String)`.
+                // The service's `deposit(block: String, fact: Fact)`.
                 (None, _) => (
                     "deposit",
-                    psio::to_pssz(&(block, fact_json)),
+                    psio::to_pssz(&(block, &step.fact)),
                     format!("Deposit proof published ({carried})"),
                 ),
             }

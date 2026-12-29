@@ -11,8 +11,8 @@ fn requestKeys() {}
 /// @param deployment Nonzero 32-byte deployment identifier.
 /// @param vault Nonzero 20-byte Ethereum vault address.
 /// @param block Retained Ethereum execution block hash in hexadecimal.
-/// @param account_fact JSON account fact proving the deployed vault code.
-/// @param configured_fact JSON receipt fact proving the vault’s Configured event.
+/// @param account_fact Typed account fact proving the deployed vault code.
+/// @param configured_fact Typed receipt fact proving the vault’s Configured event.
 /// @param treasury Account receiving the treasury portion of bridge fees.
 /// @param batch_size Maximum requests per batch, from 1 through 32.
 /// @param withdrawal_fee Fixed withdrawal fee in bridge units for ETH.
@@ -23,7 +23,7 @@ fn init() {}
 /// @action register
 /// @brief Prove a Registered event emitted by the vault to create a local representation of a new coin. Register each contract once.
 /// @param block Retained Ethereum execution block hash in hexadecimal.
-/// @param fact_json JSON receipt fact for the vault’s Registered event.
+/// @param fact Typed receipt fact for the vault’s Registered event.
 /// @auth Any sender may publish a valid proof. The service verifies it before changing state.
 /// @return The new local token number.
 fn register() {}
@@ -31,7 +31,7 @@ fn register() {}
 /// @action deposit
 /// @brief Prove a vault Deposit event and credit the designated account after fees. A previously credited deposit cannot be reused.
 /// @param block Retained Ethereum execution block hash in hexadecimal.
-/// @param fact_json JSON receipt fact for the verified deposit.
+/// @param fact Typed receipt fact for the verified deposit.
 /// @auth Any sender may publish a valid proof. The service verifies it before changing state.
 /// @return No value. A failed check aborts the transaction.
 fn deposit() {}
@@ -63,14 +63,14 @@ fn gather() {}
 /// @brief Settle a proven BatchExecuted event after checking the batch number and payment hash. Burn the corresponding local units.
 /// @param batch Identifier of the withdrawal batch.
 /// @param block Retained Ethereum execution block hash in hexadecimal.
-/// @param fact_json JSON receipt fact for the vault’s BatchExecuted event.
+/// @param fact Typed receipt fact for the vault’s BatchExecuted event.
 /// @auth Any sender may publish a valid proof. The service verifies it before changing state.
 /// @return No value. A failed check aborts the transaction.
 fn complete() {}
 
 /// @action relay
 /// @brief Forward an Ethereum finality update or an ancestor backfill under the bridge’s application namespace.
-/// @param fact_json JSON Ethereum fact bound to the verified claim.
+/// @param fact Typed Ethereum fact bound to the verified claim.
 /// @param child Retained child block hash for a backfill. Omit for an update.
 /// @auth Any sender may publish a valid proof. The service verifies it before changing state.
 /// @return No value. A failed check aborts the transaction.

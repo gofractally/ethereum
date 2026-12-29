@@ -21,11 +21,11 @@ use serde_json::{json, Value};
 
 const APP: AccountNumber = Wrapper::SERVICE;
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../../core/fixtures/relay-fixture.json")).unwrap()
-}
-fn fact(f: &Value, name: &str) -> String {
-    serde_json::to_string(&f["proofs"][name]["fact"]).unwrap()
+#[path = "../../ethrelay-core/tests/support/fixtures.rs"]
+mod fixtures;
+use fixtures::{conflicting, fixture};
+fn fact(f: &Value, name: &str) -> eth::Fact {
+    fixtures::fact(&f["proofs"][name]["fact"])
 }
 /// Pushes `actions` in one transaction that claims each of `proofs` and
 /// carries its witness: the validator checks them before any action runs.
@@ -37,13 +37,15 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
     let mut witnesses = vec![];
     for p in proofs {
         trx.claims.push(Claim {
-            service: validator(),
+            verifier: chain
+                .code_hash_of(validator())
+                .expect("missing Ethereum validator"),
             rawData: eth::bytes::<32>(p["claim"].as_str().unwrap())
                 .unwrap()
                 .to_vec()
                 .into(),
         });
-        witnesses.push(serde_json::to_vec(&p["witness"]).unwrap().into());
+        witnesses.push(fixtures::witness(&p["witness"]).proof().unwrap().into());
     }
     // Each transaction is a different one, so that a refusal is the relay's
     // and not the duplicate check's.
@@ -82,7 +84,7 @@ fn init(f: &Value, sender: AccountNumber) -> Action {
 /// (the second test network, which has the same members).
 fn init_at(f: &Value, sender: AccountNumber, name: &str) -> Action {
     Wrapper::pack_from(sender).init(
-        serde_json::to_string(&f["network"]).unwrap(),
+        serde_json::from_value(f["network"].clone()).unwrap(),
         f["proofs"][name]["fact"]["fact"]["beacon"]
             .as_str()
             .unwrap()
@@ -236,14 +238,8 @@ use crate::ui::RelayUi;
 /// read with that code, so a field it no longer answers, or a number it
 /// writes another way, fails here.
 #[allow(dead_code)]
-#[path = "../../client-plugin/src/queries.rs"]
+#[path = "query_test.rs"]
 mod plugin;
-
-/// The generator of the test evidence: for the one proof the fixture does
-/// not hold (see `conflicting`).
-#[allow(dead_code)]
-#[path = "../../core/examples/make_fixture.rs"]
-mod make_fixture;
 
 /// The relay's UI events of the blocks finished since last asked (the
 /// block being built is finished first): each with who it was sent to
@@ -268,10 +264,17 @@ fn ui_events(chain: &Chain) -> Vec<(Option<Vec<AccountNumber>>, RelayUi)> {
 /// What the client plugin reads of the relay, as the query service
 /// answers it now: asked at the relay's own host, as the plugin asks.
 fn read(chain: &Chain) -> plugin::Data {
-    let reply: Value = chain
-        .graphql(APP, plugin::RELAY_QUERY)
-        .unwrap_or_else(|error| panic!("{}: {error}", plugin::RELAY_QUERY));
-    plugin::data_of(&reply.to_string()).unwrap_or_else(|why| panic!("{why}: {reply}"))
+    let reply = chain
+        .post(
+            APP,
+            "/pql",
+            HttpBody {
+                contentType: "application/octet-stream".into(),
+                body: plugin::request().unwrap(),
+            },
+        )
+        .unwrap();
+    plugin::data_of(&reply.body).unwrap()
 }
 
 fn text<const N: usize>(value: &Value) -> psio::pssz::BoundedString<N> {
@@ -332,7 +335,7 @@ fn reads(chain: &Chain, state: &RelayUi, headers: &[RelayUi]) {
         panic!("not the relay's state: {state:?}")
     };
     let expected = plugin::Data {
-        relay: Some(plugin::RawRelay {
+        relay: Some(plugin::query::DataRelay {
             network: network.into_inner(),
             slot,
             root: root.into_inner(),
@@ -348,7 +351,7 @@ fn reads(chain: &Chain, state: &RelayUi, headers: &[RelayUi]) {
         headers: headers
             .iter()
             .map(|header| match header.clone() {
-                RelayUi::Header { number, hash } => plugin::RawHeader {
+                RelayUi::Header { number, hash } => plugin::query::DataHeaders {
                     number,
                     hash: hash.into_inner(),
                 },
@@ -357,28 +360,6 @@ fn reads(chain: &Chain, state: &RelayUi, headers: &[RelayUi]) {
             .collect(),
     };
     assert_eq!(read(chain), expected);
-}
-
-/// A SECOND FINALITY FOR SLOT 9020, which the fixture does not hold: the
-/// test committee's proof that the beacon block of that slot is the one
-/// around block 2 of the test chain (the fixture's `completed_update` says
-/// it is the one around block 3). Made as the fixture's proofs are made
-/// (`make_fixture::update`), with the same known key; the validator checks
-/// its signature as it checks theirs.
-fn conflicting(f: &Value) -> Value {
-    let network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
-    let (key, committee) = make_fixture::committee(41);
-    let (_, next) = make_fixture::committee(42);
-    let witness = eth::Witness::Update(make_fixture::update(
-        &network,
-        &committee,
-        &key,
-        &next,
-        9020,
-        &f["evm"]["deposit"]["block"],
-    ));
-    let fact = witness.check().unwrap();
-    json!({"witness": witness, "fact": fact, "claim": eth::hex(fact.commitment())})
 }
 
 /// THE RELAY SAYS ITS STATE, WHOLE AND TO EVERYBODY, EACH TIME WHAT A PAGE
@@ -454,7 +435,7 @@ fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result
                 .as_str()
                 .unwrap()
                 .into(),
-            serde_json::to_string(&parent).unwrap(),
+            parent.clone(),
         )
     };
     push(&chain, vec![backfill()], &[parent_proof.clone()]).ok()?;
@@ -483,8 +464,8 @@ fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result
     // that it stopped and why.
     let other = conflicting(&f);
     assert_ne!(&other["fact"]["fact"]["finalized_root"], finalized_root);
-    let conflict = Wrapper::pack_from(account!("alicesmith"))
-        .update(serde_json::to_string(&other["fact"]).unwrap());
+    let conflict =
+        Wrapper::pack_from(account!("alicesmith")).update(fixtures::fact(&other["fact"]));
     push(&chain, vec![conflict], &[other]).ok()?;
     let stopped = said(
         &f,
@@ -679,7 +660,7 @@ fn the_relay_crosses_a_gloas_fork_and_takes_each_proof_in_the_form_of_its_slots(
     assert_eq!((relay.period, relay.paused), (1, false));
     // The schedule the relay keeps is the one it was given, Gloas fork
     // and all.
-    let kept: eth::Network = serde_json::from_str(&relay.network).unwrap();
+    let kept: eth::Network = relay.network.clone();
     assert_eq!(
         kept,
         serde_json::from_value::<eth::Network>(g["network"].clone()).unwrap()
@@ -857,19 +838,19 @@ fn said_forks(f: &Value, ahead: &[Fork]) -> RelayUi {
     let mut network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
     network.forks = forks.iter().map(eth::Fork::from).collect();
     RelayUi::Forks {
-        network_hash: eth::json_hash(&network),
+        network_hash: eth::plain(&network.root()).unwrap(),
         forks: psio::pssz::BoundedList(forks),
     }
 }
 /// A relay's row without its schedule: what `setForks` must leave alone.
 fn but_the_schedule(mut relay: crate::Relay) -> String {
-    relay.network.clear();
+    relay.network.forks.clear();
     relay.network_hash.clear();
     serde_json::to_string(&relay).unwrap()
 }
 /// The schedule a relay keeps.
 fn schedule(chain: &Chain) -> eth::Network {
-    serde_json::from_str(&state(chain).unwrap().network).unwrap()
+    state(chain).unwrap().network
 }
 
 /// A RELAY THAT WAS NOT TOLD OF A FORK IS TOLD, AND CROSSES IT. It is set
@@ -1264,7 +1245,7 @@ fn only_the_relays_own_account_sets_forks_and_only_the_ones_ahead(
     // evidence's own network has it, member for member.)
     assert_eq!(
         serde_json::to_value(&schedule(&chain).forks[1]).unwrap(),
-        f["gloas"]["network"]["forks"][1]
+        f["gloas"]["network"].clone()["forks"][1]
     );
 
     // AT ITS FIRST SECOND (slot 9024) THE FORK HAS BEGUN. A caller that
@@ -1390,8 +1371,8 @@ fn a_relay_that_stopped_or_is_too_old_to_move_is_still_told_of_a_fork(
     // STOPPED: the committee it knows signed another beacon block for
     // slot 9020. Nothing starts the relay again; it is told of a fork.
     let other = conflicting(&f);
-    let conflict = Wrapper::pack_from(account!("alicesmith"))
-        .update(serde_json::to_string(&other["fact"]).unwrap());
+    let conflict =
+        Wrapper::pack_from(account!("alicesmith")).update(fixtures::fact(&other["fact"]));
     push(&chain, vec![conflict], &[other]).ok()?;
     let stopped = state(&chain).unwrap();
     assert_eq!(

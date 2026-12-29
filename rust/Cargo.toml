@@ -1,4 +1,4 @@
-# Optional native rule tests. PsiDE compiles the application from pside.json.
+# Optional native rule tests. PsiDE compiles the application from app.toml.
 [workspace]
 resolver = "2"
 members = ["ethbridge-core", "ethrelay-core", "signing-core"]

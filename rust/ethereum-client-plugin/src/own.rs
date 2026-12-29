@@ -289,7 +289,9 @@ fn weighed(step: &Value) -> (bool, usize) {
     let witness = &step["witness"];
     (
         witness["kind"] == "Update",
-        serde_json::to_vec(witness).map_or(0, |bytes| bytes.len()) + 32,
+        serde_json::from_value::<ethrelay_core::Witness>(witness.clone())
+            .ok().and_then(|w| w.proof().ok())
+            .map_or(ethrelay_core::MAX_WITNESS, |bytes| bytes.len()) + 32,
     )
 }
 
@@ -1484,9 +1486,12 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     let relay = match relay {
         None => None,
         Some(held) => {
-            let network: ethrelay_core::Network = match serde_json::from_str(&held.network) {
-                Ok(network) => network,
-                Err(_) => return Ok(Err("the relay's network could not be read.".to_string())),
+            let network = ethrelay_core::Network {
+                genesis_root: held.network.genesis_root,
+                genesis_time: held.network.genesis_time,
+                forks: held.network.forks.into_iter().map(|f| ethrelay_core::Fork {
+                    epoch: f.epoch, version: f.version, layout: f.layout,
+                }).collect(),
             };
             Some(evidence::Relay {
                 network,

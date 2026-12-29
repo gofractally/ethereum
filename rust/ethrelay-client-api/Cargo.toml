@@ -11,3 +11,4 @@ crate-type = ["rlib"]
 [dependencies]
 psibase_client_plugin = "*"
 psio = "*"
+ethrelay-core = { path = "../ethrelay-core" }

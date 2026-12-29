@@ -102,7 +102,7 @@ pub const SERVICE: &str = "ethrelay";
 
 /// The relay's validator: the verify service that checks Ethereum
 /// evidence before any action of a transaction runs. It is the validator
-/// of the relay's app folder (`server/validate.wasm`, the account's
+/// of the relay's app folder (`server/ethrelay-validate.wasm`, the account's
 /// sub-account 255).
 pub const VALIDATOR: &str = "ethrelay+255";
 
@@ -122,9 +122,9 @@ interface! {
         /// ATTACHES THE PROOF OF A FACT to a transaction ANOTHER app's
         /// plugin opened and handed over (`tx`: its handle), for the
         /// relay's validator ([`VALIDATOR`]) to check before any action
-        /// of that transaction runs. `fact`: the fact as the relay's
-        /// JSON, which the caller's own action carries too; `witness`:
-        /// its proof as the relay's JSON, at most the relay's bound on a
+        /// of that transaction runs. `fact`: the same typed fact as the
+        /// caller's own action. `witness` is the PSSZ encoding of
+        /// ethrelay_core::wire::Proof (Witness::proof()), at most the relay's bound on a
         /// witness. NO ACTION IS ADDED and nobody is asked: evidence says
         /// only that a fact holds, and the chain checks it. A fact and a
         /// witness that are not the relay's, or not of one kind, are
@@ -133,6 +133,6 @@ interface! {
         /// the caller's action will look for. ANYBODY'S TO CALL: the host
         /// takes the evidence only from a plugin that is serving a
         /// request the transaction's opener made.
-        fn attach(tx: u64, fact: String, witness: Vec<u8>) -> Vec<u8>;
+        fn attach(tx: u64, fact: ethrelay_core::Fact, witness: Vec<u8>) -> Vec<u8>;
     }
 }
