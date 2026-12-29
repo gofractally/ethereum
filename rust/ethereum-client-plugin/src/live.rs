@@ -216,7 +216,7 @@ pub enum Did {
     /// `address`, for `fee`.
     Withdraw {
         token: u32,
-        address: String,
+        address: [u8; 20],
         amount: u64,
         fee: u64,
     },
@@ -493,10 +493,10 @@ pub fn coins_of(public: &queries::Public) -> Vec<api::Coin> {
 }
 
 /// The Ethereum addresses the signed-in account's PAID withdrawals went
-/// to, each with its coin's contract (hex; empty for ETH), as they are
+/// to, each with its coin's contract (all zeros for ETH), as they are
 /// kept: the newest first, each pair once, at most `most`. What the
 /// vault may be keeping something for.
-pub fn paid_kept(most: usize) -> Vec<(String, String)> {
+pub fn paid_kept(most: usize) -> Vec<([u8; 20], [u8; 20])> {
     let user = host::user();
     KEPT.with(|kept| {
         let k = kept.borrow();
@@ -513,19 +513,12 @@ pub fn paid_kept(most: usize) -> Vec<(String, String)> {
         if k.user != user {
             return vec![];
         }
-        let mut found: Vec<(String, String)> = Vec::new();
+        let mut found: Vec<([u8; 20], [u8; 20])> = Vec::new();
         for w in mine.withdrawals.iter().filter(|w| w.status == status::PAID) {
             let Some(coin) = public.coins.iter().find(|coin| coin.token == w.token) else {
                 continue;
             };
-            let pair = (
-                if coin.is_eth() {
-                    String::new()
-                } else {
-                    coin.contract.clone()
-                },
-                w.receiver.clone(),
-            );
+            let pair = (coin.contract, w.receiver);
             if !found.contains(&pair) {
                 found.push(pair);
             }
@@ -606,7 +599,7 @@ fn said_request(
     held: bool,
     id: u64,
     token: u32,
-    address: &str,
+    address: &[u8; 20],
     amount: u64,
     state: u8,
 ) -> bool {
@@ -708,7 +701,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                             held,
                             *id,
                             *token,
-                            &queries::hex(receiver),
+                            receiver,
                             *amount,
                             *state,
                         );
@@ -1435,23 +1428,21 @@ impl Root {
         }
     }
 
-    /// The read's value; `None`: it is not kept (noted, and made before
-    /// the next run).
-    fn get(&self, need: Need) -> std::result::Result<Option<Value>, String> {
-        let held = KEPT.with(|kept| {
-            kept.borrow()
-                .reads
-                .get(&need)
-                .map(|read| read.value.clone())
-        });
-        match held {
-            Some(Ok(value)) => Ok(Some(value)),
-            Some(Err(why)) => Err(why),
-            None => {
-                self.needs.borrow_mut().push(need);
-                Ok(None)
+    /// Borrow a cached response for just this projection. Looking up a
+    /// chain id, for example, never copies the batch history or signatures.
+    /// A missing read is scheduled before the next run.
+    fn project<T>(&self, need: Need, select: impl FnOnce(&Value) -> Option<T>) -> std::result::Result<Option<T>, String> {
+        KEPT.with(|kept| {
+            let k = kept.borrow();
+            match k.reads.get(&need).map(|read| &read.value) {
+                Some(Ok(value)) => Ok(select(value)),
+                Some(Err(why)) => Err(why.clone()),
+                None => {
+                    self.needs.borrow_mut().push(need);
+                    Ok(None)
+                }
             }
-        }
+        })
     }
 
     /// What is one account's is for this app's own view.
@@ -1496,7 +1487,7 @@ fn coins_shown(k: &Kept, public: &queries::Public, own: bool) -> Vec<api::Coin> 
                 },
                 contract: match eth {
                     true => vec![],
-                    false => crate::logic::bytes_of(&coin.contract).unwrap_or_default(),
+                    false => coin.contract.to_vec(),
                 },
                 decimals: coin.decimals,
                 places: coin.places,
@@ -1510,7 +1501,7 @@ fn coins_shown(k: &Kept, public: &queries::Public, own: bool) -> Vec<api::Coin> 
                 },
                 // A STRANGER'S WORD, marked as one: never the name above.
                 said: match (own && !eth, chain_id) {
-                    (true, Some(chain_id)) => crate::wallet::said_of(chain_id, &coin.contract),
+                    (true, Some(chain_id)) => crate::wallet::said_of(chain_id, coin.contract),
                     _ => None,
                 },
             }
@@ -1518,12 +1509,12 @@ fn coins_shown(k: &Kept, public: &queries::Public, own: bool) -> Vec<api::Coin> 
         .collect()
 }
 
-fn withdrawal_shown(w: queries::Withdrawal, coin: api::Coin) -> api::Withdrawal {
+fn withdrawal_shown(w: &queries::Withdrawal, coin: api::Coin) -> api::Withdrawal {
     api::Withdrawal {
         can_cancel: can_cancel(w.status),
         id: w.id,
         coin,
-        address: w.receiver,
+        address: queries::hex(&w.receiver),
         amount: w.amount,
         fee: w.fee,
         created: w.created,
@@ -1535,7 +1526,7 @@ fn withdrawal_shown(w: queries::Withdrawal, coin: api::Coin) -> api::Withdrawal 
 
 /// A batch as it is shown: how many payments it makes, and what it pays
 /// of each of `coins` it pays any of, in their order.
-fn batch_shown(b: queries::Batch, coins: &[api::Coin]) -> api::Batch {
+fn batch_shown(b: &queries::Batch, coins: &[api::Coin]) -> api::Batch {
     api::Batch {
         nonce: b.nonce,
         status: b.status,
@@ -1553,7 +1544,7 @@ fn batch_shown(b: queries::Batch, coins: &[api::Coin]) -> api::Batch {
                 })
             })
             .collect(),
-        block: b.block,
+        block: queries::block_hex(&b.block),
     }
 }
 
@@ -1584,25 +1575,25 @@ impl Root {
     //
     // (The token and the totals are ETH's: every coin's are `coins`.)
     fn bridge(&self) -> std::result::Result<Option<api::Bridge>, String> {
-        Ok(match self.get(Need::Public)? {
-            Some(Value::Public(public)) => public.of_eth().map(|b| api::Bridge {
+        self.project(Need::Public, |value| match value {
+            Value::Public(public) => public.of_eth().map(|b| api::Bridge {
                 token: b.token,
                 chain_id: b.terms.chain_id,
-                vault: b.terms.vault,
+                vault: queries::hex(&b.terms.vault),
                 paused: b.terms.paused,
                 fee_bps: b.terms.fee_bps,
                 publisher_bps: b.terms.publisher_bps,
                 withdrawal_fee: b.terms.withdrawal_fee,
                 batch_size: b.terms.batch_size,
-                treasury: b.terms.treasury,
+                treasury: b.terms.treasury.to_string(),
                 signers: b
                     .terms
                     .signers
                     .into_iter()
                     .map(|s| api::Signer {
                         index: s.index,
-                        provider: s.provider,
-                        address: s.address,
+                        provider: s.provider.to_string(),
+                        address: queries::hex(&s.address),
                     })
                     .collect(),
                 reserve: b.reserve,
@@ -1629,8 +1620,8 @@ impl Root {
     /// wallet's app says what a token is called (as a token is named);
     /// and when the person changes their wallet's list of coins.
     fn coins(&self) -> std::result::Result<Option<Vec<api::Coin>>, String> {
-        Ok(match self.get(Need::Public)? {
-            Some(Value::Public(public)) => Some(self.shown(&public)),
+        self.project(Need::Public, |value| match value {
+            Value::Public(public) => Some(self.shown(public)),
             _ => None,
         })
     }
@@ -1658,14 +1649,29 @@ impl Root {
         // (Every row carries its coin, as the bridge says its coins: a
         // failure of that read is the `bridge` and `coins` fields', not
         // this one's.)
-        let coins = match self.get(Need::Public) {
-            Ok(Some(Value::Public(public))) => Some(self.shown(&public)),
-            _ => None,
-        };
-        let mine = match self.get(Need::Mine)? {
-            Some(Value::Mine(mine)) => Some(mine),
-            _ => None,
-        };
+        let coins = self.coins().ok().flatten();
+        let mine = self.project(Need::Mine, |value| {
+            let Value::Mine(mine) = value else { return None };
+            let coins = coins.as_ref()?;
+            // Never show a row for a token outside the retained window as another coin.
+            let coin_of = |token: u32| coins.iter().find(|coin| coin.token == token).cloned();
+            let deposits = mine.deposits.iter().filter_map(|d| {
+                Some(api::Deposit {
+                    coin: coin_of(d.token)?,
+                    id: d.id,
+                    amount: d.amount,
+                    credited: d.credited,
+                    fee: d.fee,
+                    bounty: d.bounty,
+                    publisher: d.publisher.to_string(),
+                    block: queries::block_hex(&d.block),
+                })
+            }).collect();
+            let withdrawals = mine.withdrawals.iter()
+                .filter_map(|w| Some(withdrawal_shown(w, coin_of(w.token)?)))
+                .collect();
+            Some((deposits, withdrawals))
+        })?;
         let Some(coins) = coins else {
             return Ok(None);
         };
@@ -1673,7 +1679,7 @@ impl Root {
         // What is held of each coin: the wallet's word where it is in
         // force for the coin, else one read of the bridge for all of them.
         let tokens: Vec<u32> = coins.iter().map(|coin| coin.token).collect();
-        let said: Vec<Option<u64>> = KEPT.with(|kept| {
+        let mut said: Vec<Option<u64>> = KEPT.with(|kept| {
             let k = kept.borrow();
             let held = k.wallet_held();
             tokens
@@ -1681,26 +1687,23 @@ impl Root {
                 .map(|token| held.and_then(|held| held.get(token).copied()))
                 .collect()
         });
-        let read = match said.iter().all(Option::is_some) || tokens.is_empty() {
-            true => None,
-            false => match self.get(Need::Held(tokens.clone()))? {
-                Some(Value::Held(held)) => Some(held),
-                _ => return Ok(None),
-            },
-        };
-        let Some(mine) = mine else {
+        if said.iter().any(Option::is_none) {
+            let ready = self.project(Need::Held(tokens), |value| {
+                let Value::Held(held) = value else { return None };
+                for (amount, fallback) in said.iter_mut().zip(held) {
+                    amount.get_or_insert(*fallback);
+                }
+                Some(())
+            })?;
+            if ready.is_none() { return Ok(None); }
+        }
+        let Some((deposits, withdrawals)) = mine else {
             return Ok(None);
         };
-        let held = coins
-            .iter()
-            .enumerate()
-            .map(|(at, coin)| api::Held {
-                coin: coin.clone(),
-                amount: said[at]
-                    .or_else(|| read.as_ref().and_then(|read| read.get(at).copied()))
-                    .unwrap_or(0),
-            })
-            .collect();
+        let held = coins.iter().zip(said).map(|(coin, amount)| api::Held {
+            coin: coin.clone(),
+            amount: amount.unwrap_or(0),
+        }).collect();
         let pending = KEPT.with(|kept| {
             kept.borrow()
                 .pending
@@ -1708,35 +1711,11 @@ impl Root {
                 .map(|p| p.did.clone())
                 .collect::<Vec<_>>()
         });
-        let chain_id = match self.get(Need::Public) {
-            Ok(Some(Value::Public(public))) => public.bridge.map(|bridge| bridge.chain_id),
-            _ => None,
-        };
+        let chain_id = self.chain().ok().flatten();
         let mut shown = api::Mine {
             held,
-            // (A row of a coin that is not held here, one past the first
-            // 50, is left out: it is never shown as another coin's.)
-            deposits: mine
-                .deposits
-                .into_iter()
-                .filter_map(|d| {
-                    Some(api::Deposit {
-                        coin: coin_of(d.token)?,
-                        id: d.id,
-                        amount: d.amount,
-                        credited: d.credited,
-                        fee: d.fee,
-                        bounty: d.bounty,
-                        publisher: d.publisher,
-                        block: d.block,
-                    })
-                })
-                .collect(),
-            withdrawals: mine
-                .withdrawals
-                .into_iter()
-                .filter_map(|w| Some(withdrawal_shown(w.clone(), coin_of(w.token)?)))
-                .collect(),
+            deposits,
+            withdrawals,
             kept: chain_id
                 .map(crate::wallet::kept_shown)
                 .unwrap_or_default()
@@ -1744,7 +1723,7 @@ impl Root {
                 .filter_map(|(contract, address, amount)| {
                     let coin = coins
                         .iter()
-                        .find(|coin| crate::queries::hex(&coin.contract) == contract)?;
+                        .find(|coin| if contract == [0; 20] { coin.contract.is_empty() } else { coin.contract == contract })?;
                     // (The vault counts in the coin's smallest part; a
                     // unit here is 10^(decimals - places) of them.)
                     let unit =
@@ -1752,7 +1731,7 @@ impl Root {
                     let units = crate::evm::small_u128(&amount)? / unit;
                     (units > 0).then(|| api::Kept {
                         coin: coin.clone(),
-                        address: crate::logic::bytes_of(&address).unwrap_or_default(),
+                        address: address.to_vec(),
                         amount: u64::try_from(units).unwrap_or(u64::MAX),
                     })
                 })
@@ -1777,7 +1756,7 @@ impl Root {
                             api::Withdrawal {
                                 id: 0,
                                 coin,
-                                address,
+                                address: queries::hex(&address),
                                 amount,
                                 fee,
                                 created: 0,
@@ -1811,13 +1790,13 @@ impl Root {
     /// execution proven (the service says the batch to everybody, whole;
     /// no read).
     fn batches(&self) -> std::result::Result<Option<Vec<api::Batch>>, String> {
-        Ok(match self.get(Need::Public)? {
-            Some(Value::Public(public)) => {
-                let coins = self.shown(&public);
+        self.project(Need::Public, |value| match value {
+            Value::Public(public) => {
+                let coins = self.shown(public);
                 Some(
                     public
                         .batches
-                        .into_iter()
+                        .iter()
                         .map(|batch| batch_shown(batch, &coins))
                         .collect(),
                 )
@@ -1851,29 +1830,26 @@ impl Root {
             }
         });
         // (Each payment carries its coin, as the bridge says its coins.)
-        let coins = match self.get(Need::Public) {
-            Ok(Some(Value::Public(public))) => self.shown(&public),
-            _ => vec![],
-        };
-        Ok(match self.get(need)? {
-            Some(Value::Batch(detail)) => detail.map(|d| api::BatchDetail {
+        let coins = self.coins().ok().flatten().unwrap_or_default();
+        self.project(need, |value| match value {
+            Value::Batch(detail) => detail.as_ref().map(|d| api::BatchDetail {
                 nonce: d.batch.nonce,
                 // (A payment of a coin that is not held here, one past
                 // the first 50, is left out: never shown as another's.)
                 payments: d
                     .batch
                     .payments
-                    .into_iter()
+                    .iter()
                     .filter_map(|p| {
                         Some(api::Payment {
                             coin: coins.iter().find(|coin| coin.token == p.token)?.clone(),
-                            address: p.receiver,
+                            address: queries::hex(&p.receiver),
                             amount: p.units,
                         })
                     })
                     .collect(),
-                digest: d.batch.digest,
-                published: d.published,
+                digest: queries::hex(&d.batch.digest),
+                published: d.published.clone(),
                 call: queries::hex(&d.call),
             }),
             _ => None,
@@ -1909,7 +1885,7 @@ impl Root {
         missing.sort();
         missing.dedup();
         // (Noted; or, if the read of them failed, the field's failure.)
-        self.get(Need::Credited(missing))?;
+        self.project(Need::Credited(missing), |_| Some(()))?;
         Ok(None)
     }
 
@@ -2047,8 +2023,8 @@ impl Root {
         if host::user().is_empty() {
             return Ok(None);
         }
-        Ok(match self.get(Need::Public)? {
-            Some(Value::Public(public)) => public.bridge.map(|bridge| bridge.chain_id),
+        self.project(Need::Public, |value| match value {
+            Value::Public(public) => public.bridge.as_ref().map(|bridge| bridge.chain_id),
             _ => None,
         })
     }
@@ -2331,7 +2307,7 @@ pub fn ui_event(body: &[u8]) -> Option<(u64, &[u8])> {
 async fn listen(user: &str, again: bool) -> Result<()> {
     // (The query is what a subscription starts with, and the least the
     // bridge answers: what the open queries select is read by itself.)
-    let mut updates = host::subscribe("query { bridge { token } }");
+    let mut updates = host::subscribe_pql(queries::watch_query().map_err(pcp::Error::new)?);
     let mut first = true;
     while let Some(update) = updates.next().await {
         let update = update?;

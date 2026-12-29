@@ -451,8 +451,8 @@ impl Asking {
 }
 
 /// Reads the bridge's query service once, as `crate::read` reads.
-async fn asked_bridge(query: String) -> Result<String> {
-    Ok(crate::read_text(query).await?.0)
+async fn asked_bridge(query: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(crate::read_pql(query).await?.0)
 }
 
 /// ASKS THE BEACON NODES OF A NETWORK IN TURN until one answers `route`
@@ -1298,9 +1298,7 @@ async fn pass(user: &str, chain_id: u64, open: &[Hash]) -> Result<Said<(Vec<Lear
     let Some((bridge, coins)) = held else {
         return Ok(Err("The bridge is not set up on this network.".to_string()));
     };
-    let Some(vault) = evm::address_bytes(&bridge.vault) else {
-        return Ok(Err("The bridge names no vault.".to_string()));
-    };
+    let vault = bridge.vault;
     // 1. Ethereum: each transaction's receipt, from the node picked.
     let mut requests = vec![evm::request(0, "eth_chainId", json!([]))];
     for (n, hash) in open.iter().enumerate() {
@@ -1389,7 +1387,7 @@ async fn pass(user: &str, chain_id: u64, open: &[Hash]) -> Result<Said<(Vec<Lear
                 number,
                 format!(
                     "This transaction is no deposit into the bridge's vault (0x{}): there is nothing to bring over.",
-                    bridge.vault
+                    queries::hex(&bridge.vault)
                 ),
                 true,
             ));
@@ -1454,7 +1452,7 @@ async fn pass(user: &str, chain_id: u64, open: &[Hash]) -> Result<Said<(Vec<Lear
     let mut credited: Vec<bool> = Vec::with_capacity(ids.len());
     let mut relay = None;
     for some in ids.chunks(queries::MAX_CREDITED) {
-        let answered = match asked_bridge(queries::proving_query(some)).await {
+        let answered = match asked_bridge(queries::proving_query(some).map_err(Error::new)?).await {
             Ok(text) => text,
             Err(error) => {
                 wallet::still(user)?;
@@ -1465,15 +1463,12 @@ async fn pass(user: &str, chain_id: u64, open: &[Hash]) -> Result<Said<(Vec<Lear
             }
         };
         wallet::still(user)?;
-        match (
-            queries::credited_of(&answered),
-            queries::relay_of(&answered),
-        ) {
-            (Ok(said), Ok(held)) if said.len() == some.len() => {
+        match queries::proving_of(&answered) {
+            Ok((said, held)) if said.len() == some.len() => {
                 credited.extend(said);
                 relay = held;
             }
-            (Err(why), _) | (_, Err(why)) => return Ok(Err(format!("{why}."))),
+            Err(why) => return Ok(Err(format!("{why}."))),
             _ => return Ok(Err("the bridge's answer could not be read.".to_string())),
         }
     }
@@ -1689,8 +1684,7 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
     };
     // Recheck each receipt against the current vault before submitting any
     // group. A cached proof never passes through a JSON representation.
-    let vault = evm::address_bytes(&bridge.vault)
-        .ok_or_else(|| Error::new("the bridge has no valid vault"))?;
+    let vault = bridge.vault;
     for step in &plan.steps {
         if let ethrelay_core::Fact::Receipt(log) = &step.fact {
             ethbridge_core::deposit(log, &vault).map_err(Error::new)?;
@@ -1849,8 +1843,7 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
     let Wanted { coin, bridge, .. } = &wanted;
     let of_coin = !coin.contract.is_empty();
     let sender = evm::address_bytes(&wanted.from).unwrap_or_default();
-    let vault =
-        evm::address_bytes(&bridge.vault).ok_or_else(|| Error::new("the bridge names no vault"))?;
+    let vault = bridge.vault;
     // THE CALLS A MOVE IN CAN BE MADE OF, each as the bridge's own words
     // say it (`logic`): for a coin, its allowance set to nothing, its
     // allowance, and the deposit; for ETH the deposit alone.

@@ -6,6 +6,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub type Hash = [u8; 32];
 pub const PERIOD: u64 = 8192;
 pub const MAX_WITNESS: usize = 196_608;
+mod boundary;
 mod rpc;
 pub mod wire;
 /// The account of the validator that checks a [`Witness`]: the relay's
@@ -39,10 +40,10 @@ pub fn ensure(ok: bool, message: &str) -> Result<()> {
     }
 }
 pub fn bytes<const N: usize>(s: &str) -> Result<[u8; N]> {
-    hex::decode(s.strip_prefix("0x").unwrap_or(s))
-        .map_err(|e| e.to_string())?
-        .try_into()
-        .map_err(|_| format!("Expected {N} bytes"))
+    let mut out = [0; N];
+    hex::decode_to_slice(s.strip_prefix("0x").unwrap_or(s), &mut out)
+        .map_err(|_| format!("Expected {N} bytes"))?;
+    Ok(out)
 }
 /// The `N` bytes `s` writes, when it writes them the ONE way a schedule
 /// does: 2N lower-case hex digits and nothing else. A schedule's hash is
@@ -87,8 +88,12 @@ pub fn uint(n: u64) -> Hash {
 }
 pub fn tree(mut leaves: Vec<Hash>) -> Hash {
     leaves.resize(leaves.len().max(1).next_power_of_two(), [0; 32]);
-    while leaves.len() > 1 {
-        leaves = leaves.chunks_exact(2).map(|p| pair(p[0], p[1])).collect();
+    let mut width = leaves.len();
+    while width > 1 {
+        width /= 2;
+        for i in 0..width {
+            leaves[i] = pair(leaves[2 * i], leaves[2 * i + 1]);
+        }
     }
     leaves[0]
 }
@@ -193,18 +198,16 @@ pub const BUILT_ON_BLOCK_HASH: u64 = 2856;
 )]
 pub struct NetworkFork {
     pub epoch: u64,
-    pub version: String,
+    pub version: [u8; 4],
     pub layout: Layout,
 }
 pub type Fork = NetworkFork;
 impl Fork {
-    /// The fork of the version `version`, written the one way a schedule
-    /// writes a version (`plain`). A fork that is not read from a
-    /// schedule's text is made by this and by nothing else.
+    /// Build a fork with the four version bytes in network order.
     pub fn new(epoch: u64, version: [u8; 4], layout: Layout) -> Self {
         Self {
             epoch,
-            version: hex(version),
+            version,
             layout,
         }
     }
@@ -217,25 +220,21 @@ impl Fork {
     psio::JsonText,
     Clone,
     Debug,
-    Serialize,
-    Deserialize,
     PartialEq,
     Eq,
 )]
 pub struct Network {
-    pub genesis_root: String,
+    pub genesis_root: Hash,
     pub genesis_time: u64,
     pub forks: Vec<Fork>,
 }
 impl Network {
     pub fn validate(&self) -> Result<()> {
-        let _: Hash = plain(&self.genesis_root)?;
         ensure(
             !self.forks.is_empty() && self.forks.len() <= 16,
             "Fork schedule limit",
         )?;
         for (i, f) in self.forks.iter().enumerate() {
-            let _: [u8; 4] = plain(&f.version)?;
             ensure(
                 i == 0
                     || (f.epoch > self.forks[i - 1].epoch && f.layout >= self.forks[i - 1].layout),
@@ -286,17 +285,15 @@ impl Network {
         )?;
         forks.extend(ahead);
         let network = Self {
-            genesis_root: self.genesis_root.clone(),
+            genesis_root: self.genesis_root,
             genesis_time: self.genesis_time,
             forks,
         };
         network.validate()?;
         Ok(network)
     }
-    pub fn root(&self) -> String {
-        wire::network_root(&psio::to_pssz(
-            &wire::schedule(self).expect("validated network"),
-        ))
+    pub fn root(&self) -> Hash {
+        wire::network_root(&psio::to_pssz(self))
     }
     pub fn slot(&self, now: u64) -> Result<u64> {
         Ok(now
@@ -307,8 +304,8 @@ impl Network {
     pub fn signing_root(&self, header: &Beacon, signature_slot: u64) -> Result<Hash> {
         let fork = self.fork(signature_slot.saturating_sub(1))?;
         let mut version = [0; 32];
-        version[..4].copy_from_slice(&bytes::<4>(&fork.version)?);
-        let data = pair(version, bytes(&self.genesis_root)?);
+        version[..4].copy_from_slice(&fork.version);
+        let data = pair(version, self.genesis_root);
         let mut domain = [0; 32];
         domain[..4].copy_from_slice(&[7, 0, 0, 0]);
         domain[4..].copy_from_slice(&data[..28]);
@@ -383,7 +380,7 @@ impl BuiltOn {
     pub fn check(&self, beacon: &Beacon) -> Result<ExecutionFact> {
         let fact = execution_header(&self.header)?;
         branch(
-            bytes(&fact.block_hash)?,
+            fact.block_hash,
             &self.branch,
             BUILT_ON_BLOCK_HASH,
             bytes(&beacon.body_root)?,
@@ -425,16 +422,14 @@ impl ExecutionProof {
     psio::JsonText,
     Clone,
     Debug,
-    Serialize,
-    Deserialize,
     PartialEq,
     Eq,
 )]
 pub struct ExecutionFact {
-    pub block_hash: String,
-    pub parent_hash: String,
-    pub state_root: String,
-    pub receipts_root: String,
+    pub block_hash: Hash,
+    pub parent_hash: Hash,
+    pub state_root: Hash,
+    pub receipts_root: Hash,
     pub block_number: u64,
 }
 impl Execution {
@@ -445,13 +440,14 @@ impl Execution {
             .iter()
             .map(|f| bytes(f))
             .collect::<Result<Vec<Hash>>>()?;
+        let fact = payload_fact(|i| fields[i])?;
         branch(
-            tree(fields.clone()),
+            tree(fields),
             &self.branch,
             EXECUTION_PAYLOAD,
             bytes(&beacon.body_root)?,
         )?;
-        payload_fact(|i| fields[i])
+        Ok(fact)
     }
 }
 fn payload_fact(field: impl Fn(usize) -> Hash) -> Result<ExecutionFact> {
@@ -461,10 +457,10 @@ fn payload_fact(field: impl Fn(usize) -> Hash) -> Result<ExecutionFact> {
         "SSZ block number overflow",
     )?;
     Ok(ExecutionFact {
-        block_hash: hex(field(12)),
-        parent_hash: hex(field(0)),
-        state_root: hex(field(2)),
-        receipts_root: hex(field(3)),
+        block_hash: field(12),
+        parent_hash: field(0),
+        state_root: field(2),
+        receipts_root: field(3),
         block_number: u64::from_le_bytes(number[..8].try_into().unwrap()),
     })
 }
@@ -500,16 +496,14 @@ pub struct Update {
     psio::JsonText,
     Clone,
     Debug,
-    Serialize,
-    Deserialize,
     PartialEq,
     Eq,
 )]
 pub struct BootstrapFact {
-    pub network: String,
-    pub beacon: String,
+    pub network: Hash,
+    pub beacon: Hash,
     pub slot: u64,
-    pub committee: String,
+    pub committee: Hash,
     pub execution: ExecutionFact,
 }
 #[derive(
@@ -520,19 +514,17 @@ pub struct BootstrapFact {
     psio::JsonText,
     Clone,
     Debug,
-    Serialize,
-    Deserialize,
     PartialEq,
     Eq,
 )]
 pub struct UpdateFact {
-    pub network: String,
-    pub committee: String,
+    pub network: Hash,
+    pub committee: Hash,
     pub attested_slot: u64,
     pub signature_slot: u64,
     pub finalized_slot: u64,
-    pub finalized_root: String,
-    pub next_committee: Option<String>,
+    pub finalized_root: Hash,
+    pub next_committee: Option<Hash>,
     pub execution: ExecutionFact,
 }
 impl Bootstrap {
@@ -570,10 +562,14 @@ pub enum Fact {
     Account(AccountFact),
 }
 impl Fact {
-    pub fn commitment(&self) -> Hash {
+    /// One canonical encoding for the service, validator and evidence producer.
+    pub fn checked_commitment(&self) -> Result<Hash> {
         let encoded = psio::to_pssz(self);
-        assert!(encoded.len() <= MAX_FACT, "Ethereum fact size limit");
-        committed(b"psibase.ethereum.evidence.v2\0", &encoded)
+        ensure(encoded.len() <= MAX_FACT, "Ethereum fact size limit")?;
+        Ok(committed(b"psibase.ethereum.evidence.v3\0", &encoded))
+    }
+    pub fn commitment(&self) -> Hash {
+        self.checked_commitment().expect("Ethereum fact size limit")
     }
 }
 mod execution;

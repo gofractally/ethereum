@@ -85,10 +85,7 @@ fn init(f: &Value, sender: AccountNumber) -> Action {
 fn init_at(f: &Value, sender: AccountNumber, name: &str) -> Action {
     Wrapper::pack_from(sender).init(
         serde_json::from_value(f["network"].clone()).unwrap(),
-        f["proofs"][name]["fact"]["fact"]["beacon"]
-            .as_str()
-            .unwrap()
-            .into(),
+        hash_value(&f["proofs"][name]["fact"]["fact"]["beacon"]),
         fact(f, name),
         32,
         57344,
@@ -138,7 +135,7 @@ fn the_checkpoint_is_believed_only_with_a_proof_the_validator_checked(
     .ok()?;
     let relay = state(&chain).unwrap();
     assert_eq!(
-        relay.checkpoint,
+        eth::hex(relay.checkpoint),
         f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
             .as_str()
             .unwrap()
@@ -277,8 +274,8 @@ fn read(chain: &Chain) -> plugin::Data {
     plugin::data_of(&reply.body).unwrap()
 }
 
-fn text<const N: usize>(value: &Value) -> psio::pssz::BoundedString<N> {
-    psio::pssz::BoundedString::try_from_string(value.as_str().unwrap().to_string()).unwrap()
+fn hash_value(value: &Value) -> [u8; 32] {
+    eth::plain(value.as_str().unwrap()).unwrap()
 }
 
 /// The fixture's test network began at this time, twelve seconds a slot;
@@ -290,9 +287,9 @@ const GENESIS: u64 = 1_700_000_000;
 /// final, `kept` headers are held; `reason`: why it stopped, or empty.
 fn said(f: &Value, slot: u64, root: &Value, kept: u32, reason: &str) -> RelayUi {
     RelayUi::State {
-        network: text(&f["network"]["genesis_root"]),
+        network: hash_value(&f["network"]["genesis_root"]),
         slot,
-        root: text(root),
+        root: hash_value(root),
         time: GENESIS + 12 * slot,
         period: slot / 8192,
         kept,
@@ -311,7 +308,7 @@ fn said_header(f: &Value, name: &str) -> RelayUi {
 fn said_block(block: &Value) -> RelayUi {
     RelayUi::Header {
         number: block["number"].as_u64().unwrap(),
-        hash: text(&block["hash"]),
+        hash: hash_value(&block["hash"]),
     }
 }
 
@@ -336,9 +333,9 @@ fn reads(chain: &Chain, state: &RelayUi, headers: &[RelayUi]) {
     };
     let expected = plugin::Data {
         relay: Some(plugin::query::DataRelay {
-            network: network.into_inner(),
+            network,
             slot,
-            root: root.into_inner(),
+            root,
             time,
             period,
             kept,
@@ -353,7 +350,7 @@ fn reads(chain: &Chain, state: &RelayUi, headers: &[RelayUi]) {
             .map(|header| match header.clone() {
                 RelayUi::Header { number, hash } => plugin::query::DataHeaders {
                     number,
-                    hash: hash.into_inner(),
+                    hash,
                 },
                 other => panic!("not a header: {other:?}"),
             })
@@ -431,10 +428,7 @@ fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result
     });
     let backfill = || {
         Wrapper::pack_from(account!("alicesmith")).backfill(
-            f["evm"]["completed"]["block"]["hash"]
-                .as_str()
-                .unwrap()
-                .into(),
+            hash_value(&f["evm"]["completed"]["block"]["hash"]),
             parent.clone(),
         )
     };
@@ -620,7 +614,7 @@ fn the_relay_crosses_a_gloas_fork_and_takes_each_proof_in_the_form_of_its_slots(
         [(None, block_3.clone()), (None, moved.clone())]
     );
     assert_eq!(
-        state(&chain).unwrap().next.as_deref(),
+        state(&chain).unwrap().next.map(eth::hex).as_deref(),
         proof("finalized_before")["next_committee"].as_str()
     );
 
@@ -639,10 +633,8 @@ fn the_relay_crosses_a_gloas_fork_and_takes_each_proof_in_the_form_of_its_slots(
     );
 
     // ITS PARENT IS BROUGHT (`backfill`): block 4, a header of 23 members.
-    let backfill = Wrapper::pack_from(account!("alicesmith")).backfill(
-        g["blocks"]["five"]["hash"].as_str().unwrap().into(),
-        fact(g, "four"),
-    );
+    let backfill = Wrapper::pack_from(account!("alicesmith"))
+        .backfill(hash_value(&g["blocks"]["five"]["hash"]), fact(g, "four"));
     push(&chain, vec![backfill], &[g["proofs"]["four"].clone()]).ok()?;
     let block_4 = said_block(&g["blocks"]["four"]);
     let brought = said(g, 9040, &proof("after")["finalized_root"], 5, "");
@@ -722,10 +714,8 @@ fn a_relay_is_set_up_and_moved_with_gloas_proofs_alone(chain: Chain) -> Result<(
         [(None, block_5.clone()), (None, moved.clone())]
     );
 
-    let backfill = Wrapper::pack_from(account!("alicesmith")).backfill(
-        g["blocks"]["five"]["hash"].as_str().unwrap().into(),
-        fact(g, "four"),
-    );
+    let backfill = Wrapper::pack_from(account!("alicesmith"))
+        .backfill(hash_value(&g["blocks"]["five"]["hash"]), fact(g, "four"));
     push(&chain, vec![backfill], &[g["proofs"]["four"].clone()]).ok()?;
     let block_4 = said_block(&g["blocks"]["four"]);
     let brought = said(g, 9040, &proof("after")["finalized_root"], 3, "");
@@ -838,14 +828,14 @@ fn said_forks(f: &Value, ahead: &[Fork]) -> RelayUi {
     let mut network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
     network.forks = forks.iter().map(eth::Fork::from).collect();
     RelayUi::Forks {
-        network_hash: eth::plain(&network.root()).unwrap(),
+        network_hash: network.root(),
         forks: psio::pssz::BoundedList(forks),
     }
 }
 /// A relay's row without its schedule: what `setForks` must leave alone.
 fn but_the_schedule(mut relay: crate::Relay) -> String {
     relay.network.forks.clear();
-    relay.network_hash.clear();
+    relay.network_hash = [0; 32];
     serde_json::to_string(&relay).unwrap()
 }
 /// The schedule a relay keeps.
@@ -920,7 +910,7 @@ fn the_relays_own_account_names_a_fork_ahead_and_the_relay_crosses_it(
     );
     assert_eq!(named.network_hash, kept.root());
     assert_eq!(
-        named.network_hash,
+        eth::hex(named.network_hash),
         proof("signed_across")["network"].as_str().unwrap()
     );
     assert_ne!(named.network_hash, before.network_hash);
@@ -1410,20 +1400,19 @@ fn a_relay_that_stopped_or_is_too_old_to_move_is_still_told_of_a_fork(
 /// being looked at again.
 #[test]
 fn the_largest_event_is_as_large_as_its_declaration_says() {
-    use crate::ui::{HASH, MAX_FORKS_DATA, MAX_HEADER_DATA, MAX_REASON, MAX_STATE_DATA};
+    use crate::ui::{MAX_FORKS_DATA, MAX_HEADER_DATA, MAX_REASON, MAX_STATE_DATA};
     fn full<const N: usize>() -> psio::pssz::BoundedString<N> {
         psio::pssz::BoundedString::try_from_string("f".repeat(N)).unwrap()
     }
     // (A text one byte longer than its bound is not a value of its type.)
-    assert!(psio::pssz::BoundedString::<HASH>::try_from_string("f".repeat(HASH + 1)).is_err());
     assert!(
         psio::pssz::BoundedString::<MAX_REASON>::try_from_string("f".repeat(MAX_REASON + 1))
             .is_err()
     );
     let state = RelayUi::State {
-        network: full(),
+        network: [0xff; 32],
         slot: u64::MAX,
-        root: full(),
+        root: [0xff; 32],
         time: u64::MAX,
         period: u64::MAX,
         kept: u32::MAX,
@@ -1435,7 +1424,7 @@ fn the_largest_event_is_as_large_as_its_declaration_says() {
     };
     let header = RelayUi::Header {
         number: u64::MAX,
-        hash: full(),
+        hash: [0xff; 32],
     };
     // (A seventeenth fork is no value of the list's type: packing it is
     // refused.)

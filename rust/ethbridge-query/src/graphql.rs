@@ -1,8 +1,8 @@
 //! What a client shows of the Ethereum bridge: ONE GraphQL schema, SERVED
 //! AS pql AND NOTHING ELSE (`psibase::serve_pql`: `POST /pql`,
 //! `GET /pql-schema`). No query text is parsed here: the app's client
-//! plugin sends text (`host::read`), which its host compiles against the
-//! published schema; a tool that posts text to `/graphql` is answered by
+//! plugin sends a prepared binary request bound to the published schema.
+//! A tool that posts text to `/graphql` is answered by
 //! the node's virtual door. Asked as the signed-in account.
 //!
 //! WHO ASKS: the bridge's own client plugin (../client-plugin), once, when
@@ -34,10 +34,9 @@
 //!
 //! AN ADDRESS OR A HASH IS BYTES here as in the service's rows and events,
 //! not text: the scalars `Address` (20 bytes), `Hash` (32), `Signature`
-//! (65) and `Bytes` (any number) are their bytes in pql. (JSON has no
-//! bytes: where an answer is written as JSON, the door that writes it
-//! chooses the form, a list of numbers or hex digits. A reader of JSON
-//! takes either, as the client plugin does.)
+//! (65) and `Bytes` (any number) are their bytes in PQL. The client
+//! plugin consumes these bytes directly. Text clients use the node's
+//! GraphQL gateway instead.
 //!
 //! WHAT NO EVENT KEEPS CURRENT, and so is asked when it is wanted: what
 //! the bridge holds for an account (`mine.held`, `held`: the token
@@ -124,7 +123,7 @@ pub struct Signer {
     /// 0, 1 or 2.
     pub index: u32,
     /// The signing provider whose key it is.
-    pub provider: String,
+    pub provider: AccountNumber,
     /// The key's Ethereum address.
     pub address: Address,
 }
@@ -148,7 +147,7 @@ pub struct Bridge {
     pub withdrawal_fee: u64,
     /// How many queued withdrawals make a batch at once.
     pub batch_size: u32,
-    pub treasury: String,
+    pub treasury: AccountNumber,
     /// The vault's three signers, two of whom must sign a batch.
     pub signers: Vec<Signer>,
     /// The one batch outstanding; null: none is.
@@ -187,7 +186,7 @@ pub struct Deposit {
     pub fee: u64,
     pub bounty: u64,
     /// Who published the proof.
-    pub publisher: String,
+    pub publisher: AccountNumber,
     /// The Ethereum block it was proven in.
     pub block: Hash,
     /// When it was credited (seconds since 1970).
@@ -290,35 +289,64 @@ fn coin_said(row: &ethbridge::Coin) -> Coin {
     }
 }
 
-fn batch_said(row: &ethbridge::Batch, signers: &[[u8; 20]; 3]) -> Batch {
-    Batch {
-        nonce: row.nonce,
-        status: row.status,
-        gathered: row
-            .signatures
+use ethbridge::{BatchPsszAccessors, PaidPsszAccessors};
+use signing::HashRequestPsszAccessors;
+
+type BatchView<'a> = psio::PsszView<'a, ethbridge::Batch>;
+
+fn batch_view(bytes: &[u8]) -> BatchView<'_> {
+    BatchView::new_strict(bytes).expect("Invalid ETH batch")
+}
+
+fn batch_said(
+    row: BatchView<'_>,
+    signers: &[[u8; 20]; 3],
+    make_call: impl FnOnce(&[[u8; 65]]) -> Vec<u8>,
+) -> (Batch, Vec<u8>) {
+    let slots = std::array::from_fn(|i| {
+        row.signatures()
+            .get(i)
+            .get()
+            .map(|s| s.bytes().try_into().unwrap())
+    });
+    let signatures = ethbridge::call_signatures(slots, signers);
+    let call = if signatures.is_empty() {
+        vec![]
+    } else {
+        make_call(&signatures)
+    };
+    let batch = Batch {
+        nonce: row.nonce().get(),
+        status: row.status().get(),
+        gathered: slots
             .iter()
             .enumerate()
-            .filter(|(_, s)| !s.is_empty())
+            .filter(|(_, s)| s.is_some())
             .fold(0, |bits, (i, _)| bits | 1 << i),
-        made: row.made,
-        settled: row.settled,
-        block: hash(&row.block),
-        digest: hash(&row.digest),
-        // The row's payments name their requests: not answered here.
+        made: row.made().get(),
+        settled: row.settled().get(),
+        block: Hash(row.block().bytes().try_into().unwrap()),
+        digest: Hash(row.digest().bytes().try_into().unwrap()),
+        // The payments name private requests. Only project public fields.
         payments: row
-            .payments
+            .payments()
             .iter()
             .map(|p| Payment {
-                token: p.token,
-                receiver: address(&p.receiver),
-                units: p.units,
+                token: p.token().get(),
+                receiver: Address(p.receiver().bytes().try_into().unwrap()),
+                units: p.units().get(),
             })
             .collect(),
-        signatures: ethbridge::call_signatures(row, signers)
-            .into_iter()
-            .map(Signature)
-            .collect(),
-    }
+        signatures: signatures.into_iter().map(Signature).collect(),
+    };
+    (batch, call)
+}
+
+fn published(bytes: &[u8]) -> bool {
+    psio::PsszView::<Option<signing::HashRequest>>::new_strict(bytes)
+        .expect("Invalid signing response")
+        .get()
+        .is_some_and(|r| r.complete().get())
 }
 
 /// WHAT THE ETHEREUM RELAY HOLDS THAT A PROOF OF FINALITY MUST AGREE
@@ -357,8 +385,13 @@ pub struct RelayNetwork {
 pub struct RelayFork {
     pub epoch: u64,
     pub version: ForkVersion,
-    pub layout: String,
+    pub layout: ForkLayout,
 }
+
+bytes_scalar!(
+    ForkLayout(ethrelay_core::Layout) as "ForkLayout",
+    "The relay fork layout enum."
+);
 
 bytes_scalar!(
     ForkVersion([u8; 4]) as "ForkVersion",
@@ -384,14 +417,14 @@ impl Query {
             publisher_bps: config.publisher_bps as u32,
             withdrawal_fee: config.withdrawal_fee,
             batch_size: config.batch_size,
-            treasury: config.treasury.to_string(),
+            treasury: config.treasury,
             signers: CustodyTable::read()
                 .get_index_pk()
                 .iter()
                 .take(3)
                 .map(|custody| Signer {
                     index: custody.index as u32,
-                    provider: custody.provider.to_string(),
+                    provider: custody.provider,
                     address: address(&custody.address),
                 })
                 .collect(),
@@ -445,7 +478,7 @@ impl Query {
                 credited: d.credited,
                 fee: d.fee,
                 bounty: d.bounty,
-                publisher: d.publisher.to_string(),
+                publisher: d.publisher,
                 block: hash(&d.block),
                 time: d.time,
             })
@@ -500,34 +533,47 @@ impl Query {
             return vec![];
         }
         let signers = ethbridge::signers();
-        BatchTable::read()
-            .get_index_pk()
-            .iter()
-            .rev()
-            .take(MAX_BATCHES)
-            .map(|row| batch_said(&row, &signers))
-            .collect()
+        // As in TableIter::next_back, stay inside the primary index. Keep
+        // the host buffer through projection instead of unpacking its lists.
+        let index = BatchTable::read().get_index_pk();
+        let mut key: Option<Vec<u8>> = None;
+        std::iter::from_fn(|| {
+            let (found, bytes) = match &key {
+                None => psibase::kv_max_bytes(&index.db, &index.prefix),
+                Some(k) => psibase::kv_less_than_bytes(&index.db, k, index.prefix.len() as u32),
+            }?;
+            key = Some(found);
+            Some(batch_said(batch_view(&bytes), &signers, |_| vec![]).0)
+        })
+        .take(MAX_BATCHES)
+        .collect()
     }
 
     /// The batch `nonce` and how to execute it; null for no batch.
     /// Anybody's to read: it is what the vault is asked to do, public on
     /// Ethereum once sent.
     fn batch(&self, nonce: u64) -> Option<BatchDetail> {
-        let row = BatchTable::read().get_index_pk().get(&nonce)?;
+        let table = BatchTable::read();
+        let key = table.serialize_key(0, &nonce);
+        let bytes = psibase::kv_get_bytes(table.handle(), &key.data)?;
+        let row = batch_view(&bytes);
+        let (batch, call) = batch_said(row, &ethbridge::signers(), |pair| {
+            ethbridge::call_of(row, pair)
+        });
         Some(BatchDetail {
-            batch: batch_said(&row, &ethbridge::signers()),
-            // (Another service's rows are not this one's to open: the
-            // signing app is ASKED.)
-            published: row
-                .signing_requests
-                .iter()
-                .map(|id| {
-                    signing::Wrapper::call()
-                        .findRequest(*id)
-                        .is_some_and(|request| request.complete)
+            batch,
+            // Read the completion flag without allocating the signature and path.
+            published: (0..3)
+                .map(|i| {
+                    let id = row.signing_requests().get(i);
+                    let a =
+                        signing::Wrapper::pack_from(psibase::get_service()).findRequest(id.get());
+                    published(&psibase::call_or_abort(
+                        a.sender, a.service, a.method, &a.rawData, 0,
+                    ))
                 })
                 .collect(),
-            call: Bytes(ethbridge::call_of(&row)),
+            call: Bytes(call),
         })
     }
 
@@ -552,15 +598,16 @@ impl Query {
             network: RelayNetwork {
                 genesis_root: Hash(held.network.genesis_root),
                 genesis_time: held.network.genesis_time,
-                forks: held.network.forks.into_iter().map(|f| RelayFork {
-                    epoch: f.epoch,
-                    version: ForkVersion(f.version),
-                    layout: match f.layout {
-                        ethrelay_core::Layout::Deneb => "Deneb",
-                        ethrelay_core::Layout::Electra => "Electra",
-                        ethrelay_core::Layout::Gloas => "Gloas",
-                    }.into(),
-                }).collect(),
+                forks: held
+                    .network
+                    .forks
+                    .into_iter()
+                    .map(|f| RelayFork {
+                        epoch: f.epoch,
+                        version: ForkVersion(f.version),
+                        layout: ForkLayout(f.layout),
+                    })
+                    .collect(),
             },
             period: held.period,
             current: Hash(held.current),
@@ -568,5 +615,75 @@ impl Query {
             slot: held.finalized_slot,
             root: Hash(held.finalized_root),
         }))
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn batch_borrows_signature_data_and_projects_in_signer_order() {
+        let mut example = ethbridge::Batch {
+            nonce: 12,
+            payments: vec![ethbridge::Paid {
+                request: 31,
+                token: 7,
+                receiver: [5; 20],
+                units: 42,
+            }],
+            payments_hash: [0; 32],
+            digest: [8; 32],
+            signing_requests: [2, 3, 4],
+            signatures: [Some([1; 65]), Some([2; 65]), Some([3; 65])],
+            status: 1,
+            block: [9; 32],
+            made: 30,
+            settled: 31,
+        };
+        let encoded = psio::to_pssz(&example);
+        let row = batch_view(&encoded);
+        assert!(encoded
+            .as_ptr_range()
+            .contains(&row.signatures().get(2).get().unwrap().bytes().as_ptr()));
+        let signers = [[3; 20], [1; 20], [2; 20]];
+        let (public, call) = batch_said(row, &signers, |pair| {
+            assert_eq!(pair, &[[2; 65], [3; 65]]);
+            vec![]
+        });
+        assert!(call.is_empty());
+        assert_eq!(
+            (public.nonce, public.gathered, public.payments[0].units),
+            (12, 7, 42)
+        );
+        assert_eq!(public.signatures[0].0, [2; 65]);
+        assert_eq!(public.signatures[1].0, [3; 65]);
+        assert!(BatchView::new_strict(&encoded[..encoded.len() - 1]).is_err());
+        example.signatures[0] = None;
+        example.signatures[1] = None;
+        let (waiting, call) = batch_said(batch_view(&psio::to_pssz(&example)), &signers, |_| {
+            panic!("one signature cannot execute")
+        });
+        assert_eq!(waiting.gathered, 4);
+        assert!(waiting.signatures.is_empty() && call.is_empty());
+    }
+
+    #[test]
+    fn request_none_pending_and_complete() {
+        assert!(!published(&psio::to_pssz(&None::<signing::HashRequest>)));
+        for complete in [false, true] {
+            let value = signing::HashRequest {
+                id: 1,
+                key: 2,
+                provider: "alice".parse().unwrap(),
+                path: vec![0, 1],
+                hash: [0; 32],
+                public_key: [0; 33],
+                requested_block: 1,
+                signature: if complete { vec![2; 64] } else { vec![] },
+                complete,
+            };
+            assert_eq!(published(&psio::to_pssz(&Some(value))), complete);
+        }
     }
 }

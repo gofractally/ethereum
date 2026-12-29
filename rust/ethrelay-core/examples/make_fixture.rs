@@ -280,15 +280,15 @@ pub(crate) fn block_of_23(parent: &Value, number: u64, roots: &Value, slot: u64)
     .concat();
     let mut encoded = rlp_head(0xc0, header.len());
     encoded.extend_from_slice(&header);
-    let fact = execution_header(&hex(&encoded)).unwrap();
+    let fact = header_bytes(&encoded).unwrap();
     assert_eq!(fact.block_number, number);
     json!({
-        "hash": fact.block_hash,
+        "hash": hex(fact.block_hash),
         "header": hex(&encoded),
         "number": number,
-        "parent_hash": fact.parent_hash,
-        "receipts_root": fact.receipts_root,
-        "state_root": fact.state_root,
+        "parent_hash": hex(fact.parent_hash),
+        "receipts_root": hex(fact.receipts_root),
+        "state_root": hex(fact.state_root),
     })
 }
 /// The same JSON with every object's members in the order of their names:
@@ -309,11 +309,11 @@ fn sorted(value: Value) -> Value {
 /// bridge's `vault-fixture.json`). The same input gives the same bytes.
 pub(crate) fn build(evm: Value) -> String {
     let network = Network {
-        genesis_root: "01".repeat(32),
+        genesis_root: [1; 32],
         genesis_time: 1_700_000_000,
         forks: vec![Fork {
             epoch: 0,
-            version: "05000000".into(),
+            version: plain("05000000").unwrap(),
             layout: Layout::Electra,
         }],
     };
@@ -387,17 +387,17 @@ pub(crate) const GLOAS_EPOCH: u64 = 282;
 /// The second test network: the first one's, with a Gloas fork.
 pub(crate) fn gloas_network() -> Network {
     Network {
-        genesis_root: "01".repeat(32),
+        genesis_root: [1; 32],
         genesis_time: 1_700_000_000,
         forks: vec![
             Fork {
                 epoch: 0,
-                version: "05000000".into(),
+                version: plain("05000000").unwrap(),
                 layout: Layout::Electra,
             },
             Fork {
                 epoch: GLOAS_EPOCH,
-                version: "07000000".into(),
+                version: plain("07000000").unwrap(),
                 layout: Layout::Gloas,
             },
         ],

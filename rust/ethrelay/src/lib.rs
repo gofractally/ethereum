@@ -1,7 +1,7 @@
 //! Only evidence binding, committee progression and bounded root storage execute
 //! sequentially. BLS, SSZ, RLP and MPT are verified by the validator (ethrelay+255) first.
 use ethrelay_core as eth;
-use ethrelay_core::EvidenceClaimPsszAccessors;
+use ethrelay_core::{EvidenceClaimPsszAccessors, NetworkPsszAccessors};
 use psibase::services::transact::Wrapper as Transact;
 use psibase::*;
 
@@ -12,16 +12,15 @@ use psibase::*;
 pub mod ui {
     use psio::pssz::{BoundedList, BoundedString};
 
-    /// The bytes of a 32-byte hash as text: 64 lower-case hex digits, as
-    /// the relay's rows hold a hash.
-    pub const HASH: usize = 64;
+    /// Fixed-width binary digest in both the row and its event.
+    pub type Hash = [u8; 32];
     /// The most bytes of the sentence that says why the relay stopped.
     pub const MAX_REASON: usize = 160;
     /// The most bytes of a `State`'s data, of a `Header`'s and of a
     /// `Forks`': every text at its bound, and sixteen forks. (A test packs
     /// all three; an event's data may be 2,048 bytes.)
-    pub const MAX_STATE_DATA: usize = 345;
-    pub const MAX_HEADER_DATA: usize = 74;
+    pub const MAX_STATE_DATA: usize = 277;
+    pub const MAX_HEADER_DATA: usize = 41;
     pub const MAX_FORKS_DATA: usize = 276;
 
     #[psibase::ui_events]
@@ -47,9 +46,9 @@ pub mod ui {
         /// old to trust what follows it).
         #[bit(0)]
         State {
-            network: BoundedString<HASH>,
+            network: Hash,
             slot: u64,
-            root: BoundedString<HASH>,
+            root: Hash,
             time: u64,
             period: u64,
             kept: u32,
@@ -66,18 +65,14 @@ pub mod ui {
         /// one), before the action's `State`. None for a header the relay
         /// holds already. It is the newest taken: a reader puts it first.
         #[bit(1)]
-        Header {
-            number: u64,
-            hash: BoundedString<HASH>,
-        },
+        Header { number: u64, hash: Hash },
         /// THE RELAY'S FORK SCHEDULE IS NOW THIS, WHOLE: its own account
         /// changed the forks still ahead (`setForks`). To everybody, one
         /// for a call that changes the schedule, and none for a call that
         /// leaves it as it was (the same list said again).
         ///
-        /// `network_hash`: the hash of the network with this schedule, its
-        /// 32 bytes (the relay's row, `State` and a proof write the same
-        /// hash as 64 hex digits). Every `update` proof names the hash it
+        /// `network_hash`: the hash of the network with this schedule, as
+        /// 32 bytes. Every `update` proof names the hash it
         /// was made under, and from here on the relay takes only one that
         /// names this. `forks`: every
         /// fork of the schedule in its order, those that have begun and
@@ -113,10 +108,10 @@ use ui::RelayUi;
 )]
 pub struct Shown {
     /// Which Ethereum network: its genesis validators root.
-    pub network: String,
+    pub network: [u8; 32],
     /// The finalized beacon block: its slot, its root, its slot's time.
     pub slot: u64,
-    pub root: String,
+    pub root: [u8; 32],
     pub time: u64,
     pub period: u64,
     /// How many execution headers are held, and the most that are.
@@ -204,7 +199,7 @@ impl From<&eth::Fork> for Fork {
     fn from(f: &eth::Fork) -> Self {
         Self {
             epoch: f.epoch,
-            version: must(eth::plain(&f.version)),
+            version: f.version,
             layout: match f.layout {
                 eth::Layout::Deneb => ForkLayout::Deneb,
                 eth::Layout::Electra => ForkLayout::Electra,
@@ -229,7 +224,7 @@ impl From<&eth::Fork> for Fork {
 )]
 pub struct ShownHeader {
     pub number: u64,
-    pub hash: String,
+    pub hash: [u8; 32],
 }
 
 #[psibase::service_tables]
@@ -248,13 +243,13 @@ pub mod tables {
     )]
     pub struct Relay {
         pub network: eth::Network,
-        pub network_hash: String,
-        pub checkpoint: String,
+        pub network_hash: [u8; 32],
+        pub checkpoint: [u8; 32],
         pub period: u64,
-        pub current: String,
-        pub next: Option<String>,
+        pub current: [u8; 32],
+        pub next: Option<[u8; 32]>,
         pub finalized_slot: u64,
-        pub finalized_root: String,
+        pub finalized_root: [u8; 32],
         pub trust_slots: u64,
         pub live_slots: u64,
         pub history_limit: u32,
@@ -281,11 +276,11 @@ pub mod tables {
     )]
     pub struct Header {
         #[primary_key]
-        pub hash: String,
-        pub parent: String,
+        pub hash: [u8; 32],
+        pub parent: [u8; 32],
         pub number: u64,
-        pub state_root: String,
-        pub receipts_root: String,
+        pub state_root: [u8; 32],
+        pub receipts_root: [u8; 32],
     }
     #[table(name = "RingTable", index = 2)]
     #[derive(
@@ -301,12 +296,23 @@ pub mod tables {
     pub struct Ring {
         #[primary_key]
         pub index: u32,
-        pub hash: String,
+        pub hash: [u8; 32],
+        // The list needs only these two fields. Avoid a second lookup and
+        // copying the parent and both proof roots for every displayed row.
+        pub number: u64,
     }
 }
 pub use tables::*;
 pub fn must<T>(r: eth::Result<T>) -> T {
     r.unwrap_or_else(|e| abort_message(&e))
+}
+/// The relay owns this row. The closure can project selected fields
+/// without copying the variable-length schedule or pause reason.
+fn with_config<T>(read: impl FnOnce(psio::PsszView<Relay>) -> T) -> Option<T> {
+    let table = RelayTable::read();
+    let key = table.serialize_key(0, &());
+    let bytes = kv_get_bytes(table.handle(), &key.data)?;
+    Some(read(psio::PsszView::trusted(&bytes)))
 }
 pub fn config() -> Relay {
     RelayTable::read()
@@ -326,12 +332,21 @@ fn slot(c: &Relay) -> u64 {
     let n = &c.network;
     must(n.slot(now()))
 }
+fn require_live(paused: bool, genesis: u64, finalized: u64, max_age: u64) {
+    assert!(!paused, "Ethereum relay paused");
+    let current = now().checked_sub(genesis).expect("Before Ethereum genesis") / 12;
+    assert!(
+        current.saturating_sub(finalized) <= max_age,
+        "Ethereum finality is stale"
+    );
+}
 pub fn live() -> Relay {
     let c = config();
-    assert!(!c.paused, "Ethereum relay paused");
-    assert!(
-        slot(&c).saturating_sub(c.finalized_slot) <= c.live_slots,
-        "Ethereum finality is stale"
+    require_live(
+        c.paused,
+        c.network.genesis_time,
+        c.finalized_slot,
+        c.live_slots,
     );
     c
 }
@@ -350,13 +365,9 @@ pub fn shown(c: &Relay) -> Shown {
     // `slots` after the finalized one: where `live` and `update` refuse.)
     let after = |slots: u64| time_of(n, c.finalized_slot.saturating_add(slots).saturating_add(1));
     Shown {
-        // (As the relay's hashes are written, however the configuration
-        // wrote it.)
-        network: eth::bytes::<32>(&n.genesis_root)
-            .map(eth::hex)
-            .unwrap_or_default(),
+        network: n.genesis_root,
         slot: c.finalized_slot,
-        root: c.finalized_root.clone(),
+        root: c.finalized_root,
         time: time_of(n, c.finalized_slot),
         period: c.period,
         kept: kept(c),
@@ -369,8 +380,7 @@ pub fn shown(c: &Relay) -> Shown {
 }
 /// A text as an event says it. One that is over its bound stops the
 /// action: an event never says less than the relay holds. (No test makes
-/// one: every text said here is a hash the relay wrote, 64 hex digits, or
-/// one of its own fixed sentences for why it stopped.)
+/// one: the text is a fixed sentence explaining why the relay stopped.)
 fn said<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
     psio::pssz::BoundedString::try_from_string(text.to_string())
         .unwrap_or_else(|_| abort_message("Ethereum relay event text over its bound"))
@@ -379,9 +389,9 @@ fn said<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
 fn say_state(c: &Relay) {
     let s = shown(c);
     RelayUi::State {
-        network: said(&s.network),
+        network: s.network,
         slot: s.slot,
-        root: said(&s.root),
+        root: s.root,
         time: s.time,
         period: s.period,
         kept: s.kept,
@@ -394,9 +404,9 @@ fn say_state(c: &Relay) {
     .emit_public();
 }
 /// Says the relay's fork schedule as it is now, to everybody.
-fn say_forks(network_hash: &str, network: &eth::Network) {
+fn say_forks(network_hash: &[u8; 32], network: &eth::Network) {
     RelayUi::Forks {
-        network_hash: must(eth::plain(network_hash)),
+        network_hash: *network_hash,
         forks: psio::pssz::BoundedList(network.forks.iter().map(Fork::from).collect()),
     }
     .emit_public();
@@ -405,11 +415,11 @@ fn say_forks(network_hash: &str, network: &eth::Network) {
 /// network's genesis root, the capacity and the two windows are set once,
 /// by `init`. `setForks` changes the forks still ahead, which no page
 /// shows and `State` does not say: `Forks` says them.)
-type Seen = (u64, String, u64, u32, bool, String);
+type Seen = (u64, [u8; 32], u64, u32, bool, String);
 fn seen(c: &Relay) -> Seen {
     (
         c.finalized_slot,
-        c.finalized_root.clone(),
+        c.finalized_root,
         c.period,
         kept(c),
         c.paused,
@@ -461,7 +471,7 @@ fn validator_hash() -> Checksum256 {
         .codeHash
 }
 
-pub fn evidence(fact: &eth::Fact) -> eth::Fact {
+pub fn evidence(fact: &eth::Fact) -> &eth::Fact {
     let expected = fact.commitment();
     let checker = validator_hash();
     let act = Transact::pack_from(Wrapper::SERVICE).getTransaction();
@@ -470,15 +480,15 @@ pub fn evidence(fact: &eth::Fact) -> eth::Fact {
         carries(&trx, &checker, &expected),
         "Missing verified Ethereum evidence claim"
     );
-    fact.clone()
+    fact
 }
 fn remember(c: &mut Relay, e: &eth::ExecutionFact) {
     let h = Header {
-        hash: e.block_hash.clone(),
-        parent: e.parent_hash.clone(),
+        hash: e.block_hash,
+        parent: e.parent_hash,
         number: e.block_number,
-        state_root: e.state_root.clone(),
-        receipts_root: e.receipts_root.clone(),
+        state_root: e.state_root,
+        receipts_root: e.receipts_root,
     };
     if let Some(old) = HeaderTable::read().get_index_pk().get(&h.hash) {
         assert_eq!(old, h, "Conflicting Ethereum header");
@@ -493,13 +503,14 @@ fn remember(c: &mut Relay, e: &eth::ExecutionFact) {
     HeaderTable::read_write().put(&h).unwrap();
     RelayUi::Header {
         number: h.number,
-        hash: said(&h.hash),
+        hash: h.hash,
     }
     .emit_public();
     RingTable::read_write()
         .put(&Ring {
             index,
             hash: h.hash,
+            number: h.number,
         })
         .unwrap();
     c.history_sequence = c
@@ -520,7 +531,7 @@ pub mod service {
     #[action]
     fn init(
         network: eth::Network,
-        checkpoint: String,
+        checkpoint: [u8; 32],
         fact: eth::Fact,
         history_limit: u32,
         trust_slots: u64,
@@ -536,11 +547,10 @@ pub mod service {
             "Ethereum relay already initialized"
         );
         assert!(
-            psio::to_pssz(&network).len() <= 8192,
+            psio::pssz::PsszPack::<psio::pssz::Pssz>::pssz_size(&network) <= 8192,
             "Network configuration limit"
         );
         must(network.validate());
-        let checkpoint = eth::hex(must(eth::bytes::<32>(&checkpoint)));
         let eth::Fact::Bootstrap(f) = evidence(&fact) else {
             panic!("Bootstrap evidence required")
         };
@@ -692,7 +702,7 @@ pub mod service {
                         return;
                     }
                 } else {
-                    c.next = Some(next.clone());
+                    c.next = Some(*next);
                 }
             }
         }
@@ -700,7 +710,7 @@ pub mod service {
             c.current = c.next.take().expect("Unknown next Ethereum committee");
             c.period = final_period;
             if attested_period == final_period {
-                c.next = f.next_committee.clone();
+                c.next = f.next_committee;
             }
         }
         c.finalized_slot = f.finalized_slot;
@@ -709,7 +719,7 @@ pub mod service {
         keep(&before, &c);
     }
     #[action]
-    fn backfill(child: String, fact: eth::Fact) {
+    fn backfill(child: [u8; 32], fact: eth::Fact) {
         let mut c = live();
         let before = seen(&c);
         let child = HeaderTable::read()
@@ -725,12 +735,20 @@ pub mod service {
             Some(child.number),
             "Execution block number mismatch"
         );
-        remember(&mut c, &f);
+        remember(&mut c, f);
         keep(&before, &c);
     }
     #[action]
-    fn check(block: String) -> Header {
-        let _ = live();
+    fn check(block: [u8; 32]) -> Header {
+        with_config(|c| {
+            require_live(
+                c.paused().get(),
+                c.network().genesis_time().get(),
+                c.finalized_slot().get(),
+                c.live_slots().get(),
+            )
+        })
+        .expect("Ethereum relay not initialized");
         HeaderTable::read()
             .get_index_pk()
             .get(&block)
@@ -750,10 +768,9 @@ pub mod service {
     fn findState() -> Option<Relay> {
         RelayTable::read().get_index_pk().get(&())
     }
-    /// A retained execution header by its block hash (64 lower-case hex
-    /// digits), or none. It says nothing of whether the relay is live.
+    /// A retained execution header by its 32-byte block hash, or none. It says nothing of whether the relay is live.
     #[action]
-    fn findHeader(block: String) -> Option<Header> {
+    fn findHeader(block: [u8; 32]) -> Option<Header> {
         HeaderTable::read().get_index_pk().get(&block)
     }
     /// The relay as a page shows it, or none before it is set up: what
@@ -773,22 +790,24 @@ pub mod service {
     /// query service.
     #[action]
     fn shownHeaders(count: u32) -> Vec<ShownHeader> {
-        let Some(c) = RelayTable::read().get_index_pk().get(&()) else {
+        let Some((capacity, sequence)) =
+            with_config(|r| (r.history_limit().get(), r.history_sequence().get()))
+        else {
             return Vec::new();
         };
         // (The header taken as number `n` of all is at `n` modulo the
         // limit: the ring is walked back from the one taken last.)
-        let limit = u64::from(c.history_limit);
-        let held = c.history_sequence.min(limit);
+        let ring = RingTable::read().get_index_pk();
+        let limit = u64::from(capacity);
+        let held = sequence.min(limit);
         (0..held.min(u64::from(count.min(MAX_SHOWN_HEADERS))))
             .filter_map(|back| {
-                let index = ((c.history_sequence - 1 - back) % limit) as u32;
-                let hash = RingTable::read().get_index_pk().get(&index)?.hash;
-                HeaderTable::read().get_index_pk().get(&hash)
-            })
-            .map(|h| ShownHeader {
-                number: h.number,
-                hash: h.hash,
+                let index = ((sequence - 1 - back) % limit) as u32;
+                let row = ring.get(&index)?;
+                Some(ShownHeader {
+                    number: row.number,
+                    hash: row.hash,
+                })
             })
             .collect()
     }

@@ -233,7 +233,7 @@ pub(crate) struct State {
     /// What the bridge's vault keeps of a coin (its contract; empty for
     /// ETH) for an address, in the coin's smallest part: as the last read
     /// of `read_chain` said. Nothing kept is no entry.
-    kept: BTreeMap<(String, String), Word>,
+    kept: BTreeMap<([u8; 20], [u8; 20]), Word>,
     read_chain: u64,
     as_of: u64,
     reading: bool,
@@ -1013,7 +1013,7 @@ enum Asked {
     Held(String, [u8; 20]),
     Receipt(Word),
     /// What the bridge's vault keeps of a coin for an address.
-    Kept(String, String),
+    Kept([u8; 20], [u8; 20]),
 }
 
 /// What one read was answered.
@@ -1026,7 +1026,7 @@ enum Said {
     /// said, and its block.
     Receipt(Word, Option<(bool, u64)>),
     /// None: the vault did not answer (none is at that address there).
-    Kept(String, String, Option<Word>),
+    Kept([u8; 20], [u8; 20], Option<Word>),
 }
 
 /// `wallet_read`: see the interface.
@@ -1046,7 +1046,7 @@ pub async fn read() -> Result<()> {
     // vault could not deliver stays there until somebody sends it on.
     let vault = live::bridge_kept()
         .filter(|bridge| bridge.terms.chain_id == chain_id)
-        .and_then(|bridge| evm::address_bytes(&bridge.terms.vault));
+        .map(|bridge| bridge.terms.vault);
     let paid = match vault {
         Some(_) => live::paid_kept(MAX_KEPT),
         None => vec![],
@@ -1110,7 +1110,7 @@ pub async fn read() -> Result<()> {
             Asked::Kept(coin, address) => evm::call(
                 id,
                 &vault.unwrap_or_default(),
-                &logic::claimable(&bytes(coin), &bytes(address)),
+                &logic::claimable(coin, address),
             ),
         });
     }
@@ -1162,8 +1162,8 @@ pub async fn read() -> Result<()> {
                 // A vault that does not answer (none is at that address
                 // on this node's network) is not the node failing.
                 Asked::Kept(coin, address) => Said::Kept(
-                    coin.clone(),
-                    address.clone(),
+                    *coin,
+                    *address,
                     match answers.get(&id) {
                         Some(Ok(value)) => evm::data(value)
                             .filter(|data| data.len() == 32)
@@ -2040,8 +2040,7 @@ pub fn wallet_shown(chain_id: u64) -> Option<api::Wallet> {
 /// wallet's list for the network holds it: a stranger's word, read when
 /// the person put the coin on their list. None: it is not on the list
 /// (or the list is not held yet), or the contract said none.
-pub fn said_of(chain_id: u64, contract: &str) -> Option<String> {
-    let contract = evm::address_bytes(contract)?;
+pub fn said_of(chain_id: u64, contract: [u8; 20]) -> Option<String> {
     state(|s| {
         s.coins
             .iter()
@@ -2052,17 +2051,17 @@ pub fn said_of(chain_id: u64, contract: &str) -> Option<String> {
 }
 
 /// What the bridge's vault keeps on the network `chain_id`, as the last
-/// read said: each coin's contract (hex; empty for ETH), the address it is
-/// kept for (hex), and how much in the coin's smallest part. Nothing where
+/// read said: each coin's contract (all zeros for ETH), the address it is
+/// kept for, and how much in the coin's smallest part. Nothing where
 /// no read of that network was made.
-pub fn kept_shown(chain_id: u64) -> Vec<(String, String, Word)> {
+pub fn kept_shown(chain_id: u64) -> Vec<([u8; 20], [u8; 20], Word)> {
     state(|s| {
         if s.read_chain != chain_id {
             return vec![];
         }
         s.kept
             .iter()
-            .map(|((coin, address), amount)| (coin.clone(), address.clone(), *amount))
+            .map(|((coin, address), amount)| (*coin, *address, *amount))
             .collect()
     })
 }

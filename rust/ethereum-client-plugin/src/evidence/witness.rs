@@ -44,17 +44,8 @@ fn plain_of(v: &Value, name: &str) -> Result<String> {
 fn plain(v: &Value, name: &str) -> Result<String> {
     plain_of(member(v, name)?, name)
 }
-fn raw(v: &Value, name: &str) -> Result<Vec<u8>> {
-    let s = plain(v, name)?;
-    Ok((0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect())
-}
 fn fixed<const N: usize>(v: &Value, name: &str) -> Result<[u8; N]> {
-    raw(v, name)?
-        .try_into()
-        .map_err(|_| anyhow!("`{name}` is not {N} bytes"))
+    bytes(text(v, name)?).map_err(|_| anyhow!("`{name}` is not {N} bytes"))
 }
 /// A number as a beacon node writes one: decimal, in a text.
 fn number(v: &Value, name: &str) -> Result<u64> {
@@ -90,7 +81,13 @@ fn committee(v: &Value, name: &str) -> Result<Committee> {
 /// list of updates is a list of such answers: `main` takes one of them.)
 pub fn data(answer: &Value) -> Result<&Value> {
     member(answer, "data").with_context(|| {
-        let said: String = answer.to_string().chars().take(200).collect();
+        let said: String = answer
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("missing data")
+            .chars()
+            .take(200)
+            .collect();
         format!("not a light-client answer: {said}")
     })
 }
@@ -100,7 +97,11 @@ pub fn data(answer: &Value) -> Result<&Value> {
 /// `execution_block_hash`. None for a header before Gloas, whose witness
 /// is made of the answer alone.
 pub fn built_on(network: &Network, header: &Value) -> Result<Option<String>> {
-    let slot = beacon(header)?.slot;
+    Ok(built_on_hash(network, header)?.map(|hash| format!("0x{}", hex(hash))))
+}
+
+fn built_on_hash(network: &Network, header: &Value) -> Result<Option<Hash>> {
+    let slot = number(member(header, "beacon")?, "slot")?;
     if network.fork(slot).map_err(|e| anyhow!(e))?.layout != Layout::Gloas {
         return Ok(None);
     }
@@ -109,49 +110,60 @@ pub fn built_on(network: &Network, header: &Value) -> Result<Option<String>> {
         "the relay's schedule has slot {slot} in Gloas, and the beacon node answers its header \
          in an earlier form: the schedule and the node disagree about the fork"
     );
-    let hash: Hash = fixed(header, "execution_block_hash")?;
-    Ok(Some(format!("0x{}", hex(hash))))
+    fixed(header, "execution_block_hash").map(Some)
 }
 
-fn rlp_head(base: u8, len: usize) -> Vec<u8> {
-    if len < 56 {
-        return vec![base + len as u8];
-    }
-    let be = len.to_be_bytes();
-    let be = &be[be.iter().position(|b| *b != 0).unwrap()..];
-    let mut out = vec![base + 55 + be.len() as u8];
-    out.extend_from_slice(be);
-    out
-}
-fn rlp_bytes(b: &[u8]) -> Vec<u8> {
-    if b.len() == 1 && b[0] < 0x80 {
-        return b.to_vec();
-    }
-    let mut out = rlp_head(0x80, b.len());
-    out.extend_from_slice(b);
-    out
-}
-/// An execution node's quantity (`0x` and hex digits, no leading zero) as
-/// RLP writes an integer: its bytes with no leading zero byte.
-fn quantity(block: &Value, name: &str) -> Result<Vec<u8>> {
-    let s = text(block, name)?;
-    let digits = s
-        .strip_prefix("0x")
-        .ok_or_else(|| anyhow!("`{name}` is not a quantity"))?;
-    ensure!(
-        !digits.is_empty() && digits.len() <= 64 && digits.bytes().all(|b| b.is_ascii_hexdigit()),
-        "`{name}` is not a quantity"
-    );
-    let even = if digits.len() % 2 == 1 {
-        format!("0{digits}")
+/// Borrow the RPC spelling. Only quantities can have an odd nibble count.
+/// Zero is encoded as an empty byte string in RLP.
+fn digits<'a>(value: &'a str, name: &str, quantity: bool) -> Result<&'a str> {
+    if quantity {
+        let s = value
+            .strip_prefix("0x")
+            .ok_or_else(|| anyhow!("`{name}` is not a quantity"))?;
+        ensure!(
+            !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()),
+            "`{name}` is not a quantity"
+        );
+        Ok(s.trim_start_matches('0'))
     } else {
-        digits.to_string()
-    };
-    let b: Vec<u8> = (0..even.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&even[i..i + 2], 16).unwrap())
-        .collect();
-    Ok(b[b.iter().position(|x| *x != 0).unwrap_or(b.len())..].to_vec())
+        let s = value.strip_prefix("0x").unwrap_or(value);
+        ensure!(
+            s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_hexdigit()),
+            "`{name}` is not hex"
+        );
+        Ok(s)
+    }
+}
+
+fn head_size(len: usize) -> usize {
+    if len < 56 {
+        1
+    } else {
+        1 + (usize::BITS - len.leading_zeros()).div_ceil(8) as usize
+    }
+}
+fn write_head(out: &mut Vec<u8>, base: u8, len: usize) {
+    if len < 56 {
+        out.push(base + len as u8);
+    } else {
+        let bytes = len.to_be_bytes();
+        let n = head_size(len) - 1;
+        out.push(base + 55 + n as u8);
+        out.extend_from_slice(&bytes[bytes.len() - n..]);
+    }
+}
+fn literal(s: &str) -> bool {
+    s.len() == 1 || (s.len() == 2 && s.as_bytes()[0] < b'8')
+}
+/// Called on validated ASCII hex only.
+fn octets(s: &str) -> impl Iterator<Item = u8> + '_ {
+    let (high, pairs) = s.split_at(s.len() % 2);
+    high.bytes()
+        .map(|n| (n as char).to_digit(16).unwrap() as u8)
+        .chain(pairs.as_bytes().chunks_exact(2).map(|c| {
+            let digit = |n: u8| (n as char).to_digit(16).unwrap() as u8;
+            (digit(c[0]) << 4) | digit(c[1])
+        }))
 }
 /// The members of an execution header, in the header's order, as an
 /// execution node names them, and whether each is a quantity. The first 15
@@ -187,21 +199,30 @@ const HEADER: [(&str, bool); 23] = [
 /// `eth_getBlockByHash` with: its `result`), encoded as Ethereum hashes
 /// it. A member the block does not have is left out, with all after it.
 pub fn header_rlp(block: &Value) -> Result<Vec<u8>> {
-    let mut members = vec![];
-    for (index, (name, is_quantity)) in HEADER.iter().enumerate() {
+    // Determine the size from borrowed RPC values. Write the list and all
+    // its fields directly into the final allocation, including the bloom.
+    let mut fields = [""; HEADER.len()];
+    let mut count = 0;
+    let mut body = 0;
+    for (index, (name, quantity)) in HEADER.iter().enumerate() {
         if block.get(name).map_or(true, Value::is_null) {
             ensure!(index >= 15, "the block has no `{name}`");
             break;
         }
-        members.push(rlp_bytes(&if *is_quantity {
-            quantity(block, name)?
-        } else {
-            raw(block, name)?
-        }));
+        let s = digits(text(block, name)?, name, *quantity)?;
+        let len = s.len().div_ceil(2);
+        body += if literal(s) { 1 } else { head_size(len) + len };
+        fields[index] = s;
+        count += 1;
     }
-    let body = members.concat();
-    let mut out = rlp_head(0xc0, body.len());
-    out.extend_from_slice(&body);
+    let mut out = Vec::with_capacity(head_size(body) + body);
+    write_head(&mut out, 0xc0, body);
+    for &s in &fields[..count] {
+        if !literal(s) {
+            write_head(&mut out, 0x80, s.len().div_ceil(2));
+        }
+        out.extend(octets(s));
+    }
     Ok(out)
 }
 /// THE RELAYER'S OWN CHECK OF WHAT AN EXECUTION NODE ANSWERED: the header
@@ -209,8 +230,7 @@ pub fn header_rlp(block: &Value) -> Result<Vec<u8>> {
 /// the hash a beacon header proves. The node's own `hash` member is not
 /// read: a node that answers another block, or this block with a member
 /// altered, is refused here, before a witness is made of it.
-pub fn header_of(block: &Value, proven: &str) -> Result<String> {
-    let proven: Hash = bytes(proven).map_err(|e| anyhow!(e))?;
+fn header_of(block: &Value, proven: Hash) -> Result<String> {
     let encoded = header_rlp(block)?;
     let hash = keccak(&encoded);
     ensure!(
@@ -259,11 +279,13 @@ fn payload(header: &Value) -> Result<Execution> {
     fee[..20].copy_from_slice(&fixed::<20>(e, "fee_recipient")?);
     let bloom = fixed::<256>(e, "logs_bloom")?;
     let bloom = tree(bloom.chunks(32).map(|c| c.try_into().unwrap()).collect());
-    let extra = raw(e, "extra_data")?;
-    ensure!(extra.len() <= 32, "`extra_data` is longer than 32 bytes");
+    let extra = digits(text(e, "extra_data")?, "extra_data", false)?;
+    ensure!(extra.len() <= 64, "`extra_data` is longer than 32 bytes");
     let mut chunk = [0u8; 32];
-    chunk[..extra.len()].copy_from_slice(&extra);
-    let extra = pair(chunk, uint(extra.len() as u64));
+    for (out, byte) in chunk.iter_mut().zip(octets(extra)) {
+        *out = byte;
+    }
+    let extra = pair(chunk, uint((extra.len() / 2) as u64));
     let fields: [Hash; 17] = [
         fixed(e, "parent_hash")?,
         fee,
@@ -293,14 +315,17 @@ fn payload(header: &Value) -> Result<Execution> {
 /// `built_on` named, as an execution node answered it: needed from Gloas,
 /// and checked (`header_of`).
 fn execution(network: &Network, header: &Value, block: Option<&Value>) -> Result<ExecutionProof> {
-    let Some(proven) = built_on(network, header)? else {
+    let Some(proven) = built_on_hash(network, header)? else {
         return Ok(ExecutionProof::Payload(payload(header)?));
     };
     let block = block.ok_or_else(|| {
-        anyhow!("a Gloas header needs the execution block {proven} from an execution node")
+        anyhow!(
+            "a Gloas header needs the execution block 0x{} from an execution node",
+            hex(proven)
+        )
     })?;
     Ok(ExecutionProof::BuiltOn(BuiltOn {
-        header: header_of(block, &proven)?,
+        header: header_of(block, proven)?,
         branch: list(header, "execution_branch")?,
     }))
 }
@@ -396,7 +421,7 @@ mod tests {
     /// Sepolia's checkpoint of slot 11,843,168, after its Gloas fork: its
     /// network, and the committee of period 1445.
     fn checkpoint() -> Bootstrap {
-        let saved = include_str!("../../../core/fixtures/sepolia-bootstrap.json");
+        let saved = include_str!("../../../ethrelay-core/fixtures/sepolia-bootstrap.json");
         let Witness::Bootstrap(b) = serde_json::from_str(saved).unwrap() else {
             panic!()
         };
@@ -404,18 +429,36 @@ mod tests {
     }
     /// `light_client/finality_update`, as answered: slot 11,843,168 is final.
     fn finality() -> Value {
-        json(include_str!("../tests/data/sepolia-finality-11843168.json"))
+        json(include_str!("../../tests/data/sepolia-finality-11843168.json"))
     }
     /// `eth_getBlockByHash` of the block that slot builds on, 12,382,586,
     /// as answered (its lists of transactions and withdrawals emptied).
     fn block() -> Value {
-        json(include_str!("../tests/data/sepolia-block-12382586.json"))["result"].take()
+        json(include_str!("../../tests/data/sepolia-block-12382586.json"))["result"].take()
     }
     const BLOCK: &str = "0xf0ec65113bd755dd9b78d37406a78ab7cf0af0b4db26045e6a62d1046e1eb012";
     fn refusal(made: Result<Witness>) -> String {
         match made {
             Ok(_) => panic!("a witness was made"),
             Err(e) => format!("{e:#}"),
+        }
+    }
+
+    #[test]
+    fn quantities_keep_odd_digits_and_raw_fields_keep_leading_zeroes() {
+        let decode = |s: &str, q| digits(s, "test", q).map(|s| octets(s).collect::<Vec<_>>());
+        assert_eq!(decode("0x0", true).unwrap(), Vec::<u8>::new());
+        assert_eq!(decode("0x0AbCd", true).unwrap(), [0xab, 0xcd]);
+        assert_eq!(decode("0xAbC", true).unwrap(), [0x0a, 0xbc]);
+        assert_eq!(decode("0x00AB", false).unwrap(), [0x00, 0xab]);
+        for value in ["0x", "0xgg", "0x0x12", "0x🚫"] {
+            assert!(decode(value, true).is_err());
+        }
+        assert!(decode("0xabc", false).is_err());
+        for len in [0, 1, 55, 56, 255, 256, 65535, 65536] {
+            let mut head = Vec::new();
+            write_head(&mut head, 0x80, len);
+            assert_eq!(head.len(), head_size(len));
         }
     }
 
@@ -439,7 +482,7 @@ mod tests {
         )
         .unwrap();
         let made = update(network, &signing, data, Some(&block())).unwrap();
-        assert!(serde_json::to_vec(&made).unwrap().len() <= ethrelay_core::MAX_WITNESS);
+        assert!(made.proof().unwrap().len() <= ethrelay_core::MAX_WITNESS);
         let Witness::Update(u) = &made else { panic!() };
         let ExecutionProof::BuiltOn(proof) = &u.execution else {
             panic!("the form before Gloas")
@@ -453,7 +496,7 @@ mod tests {
         assert_eq!(fact.finalized_root, was.beacon);
         assert_eq!(fact.execution, was.execution);
         assert_eq!(fact.execution.block_number, 12_382_586);
-        assert_eq!(format!("0x{}", fact.execution.block_hash), BLOCK);
+        assert_eq!(format!("0x{}", hex(fact.execution.block_hash)), BLOCK);
         assert_eq!((fact.network, fact.committee), (was.network, was.committee));
     }
 
@@ -499,8 +542,8 @@ mod tests {
         let why = refusal(make(None));
         assert!(why.contains("needs the execution block"), "{why}");
         // And the check alone: only the header that hashes to it.
-        assert!(header_of(&block(), BLOCK).is_ok());
-        assert!(header_of(&block(), &format!("0x{}", "ab".repeat(32))).is_err());
+        assert!(header_of(&block(), bytes(BLOCK).unwrap()).is_ok());
+        assert!(header_of(&block(), [0xab; 32]).is_err());
     }
 
     /// BEFORE GLOAS the witness is made of the beacon answer alone: the
@@ -509,11 +552,11 @@ mod tests {
     /// it, less the next committee, and passes with its signature.
     #[test]
     fn before_gloas_the_payload_header_is_made_of_the_beacon_answer_alone() {
-        let saved = include_str!("../../../core/fixtures/sepolia-before.json");
+        let saved = include_str!("../../../ethrelay-core/fixtures/sepolia-before.json");
         let Witness::Update(mut kept) = serde_json::from_str(saved).unwrap() else {
             panic!()
         };
-        let answer = json(include_str!("../tests/data/sepolia-update-1378.json"));
+        let answer = json(include_str!("../../tests/data/sepolia-update-1378.json"));
         let data = data(&answer).unwrap();
         assert_eq!(
             built_on(&kept.network, update_header(data).unwrap()).unwrap(),
@@ -559,7 +602,7 @@ mod tests {
         // of a slot before the real fork.
         let mut early = checkpoint.network.clone();
         early.forks[3].epoch -= 256;
-        let answer = json(include_str!("../tests/data/sepolia-update-1378.json"));
+        let answer = json(include_str!("../../tests/data/sepolia-update-1378.json"));
         let made = update(&early, &checkpoint.committee, data(&answer).unwrap(), None);
         let why = refusal(made);
         assert!(why.contains("disagree about the fork"), "{why}");
@@ -578,7 +621,7 @@ mod tests {
             checkpoint.committee.aggregate_pubkey
         );
         assert!(committee_of(period + 1, &earlier).is_err());
-        let saved = include_str!("../../../core/fixtures/sepolia-before.json");
+        let saved = include_str!("../../../ethrelay-core/fixtures/sepolia-before.json");
         let earlier: Witness = serde_json::from_str(saved).unwrap();
         let Witness::Update(u) = &earlier else {
             panic!()

@@ -74,7 +74,14 @@ pub fn hex(bytes: &[u8]) -> String {
     ethrelay_core::hex(bytes)
 }
 
-pub use crate::queries::unhex;
+fn nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
 
 /// An address as it is kept and said: 40 hex digits, lower case, no `0x`.
 pub fn address_text(address: &[u8; 20]) -> String {
@@ -95,7 +102,11 @@ pub fn quantity(value: &Value) -> Option<Word> {
     if digits.is_empty() || digits.len() > 64 {
         return None;
     }
-    word(&unhex(&format!("{digits:0>64}"))?)
+    let mut result = ZERO;
+    for (i, b) in digits.bytes().rev().enumerate() {
+        result[31 - i / 2] |= nibble(b)? << ((i % 2) * 4);
+    }
+    Some(result)
 }
 
 pub fn quantity_small(value: &Value) -> Option<u64> {
@@ -104,7 +115,11 @@ pub fn quantity_small(value: &Value) -> Option<u64> {
 
 /// JSON-RPC's DATA (`0x` and hex, two digits a byte).
 pub fn data(value: &Value) -> Option<Vec<u8>> {
-    unhex(value.as_str()?.strip_prefix("0x")?)
+    let digits = value.as_str()?.strip_prefix("0x")?.as_bytes();
+    if digits.len() % 2 != 0 {
+        return None;
+    }
+    digits.chunks_exact(2).map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?)).collect()
 }
 
 /// A fixed-width RPC DATA field, decoded directly into its final array.

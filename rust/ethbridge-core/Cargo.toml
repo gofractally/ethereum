@@ -12,4 +12,6 @@ secp256k1 = { version = "0.29", features = ["recovery", "lowmemory"] }
 sha3 = "0.10"
 
 [dev-dependencies]
+anyhow = "*"
+ethrelay-core = { path = "../ethrelay-core", features = ["bls"] }
 serde_json = "*"

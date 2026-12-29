@@ -182,7 +182,7 @@ mod tests {
                 let read = read.unwrap_or_else(|e| panic!("{members}: {e}"));
                 assert_eq!(
                     (read.parent_hash, read.state_root, read.receipts_root),
-                    (hex([1; 32]), hex([4; 32]), hex([6; 32])),
+                    ([1; 32], [4; 32], [6; 32]),
                     "{members}"
                 );
                 assert_eq!(read.block_number, 7);
@@ -233,7 +233,7 @@ mod tests {
             gloas
         );
         let network = Network {
-            genesis_root: hex([1; 32]),
+            genesis_root: [1; 32],
             genesis_time: 1_700_000_000,
             forks: vec![electra.clone(), fulu.clone(), gloas.clone()],
         };
@@ -374,7 +374,7 @@ mod tests {
         // A SCHEDULE OF NO FORK is none. (Before the first fork's epoch
         // nothing has begun, and a list that names nothing leaves nothing.)
         let unborn = Network {
-            genesis_root: hex([1; 32]),
+            genesis_root: [1; 32],
             genesis_time: 1_700_000_000,
             forks: vec![fulu.clone()],
         };
@@ -390,29 +390,22 @@ mod tests {
             [gloas.clone()]
         );
     }
-    /// A SCHEDULE WRITES A VALUE ONE WAY. Its hash is over its text, so a
-    /// genesis root or a version written another way (a prefix, a capital
-    /// letter, a byte short) is no schedule: `init`, the result of
-    /// `setForks` and a relayer reading its file all refuse it, in place of
-    /// keeping the same network under another hash.
+    /// Only the external adapter accepts text. Invalid spellings are
+    /// rejected before any schedule reaches the service or proof.
     #[test]
     fn a_schedule_writes_its_hex_one_way() {
-        let network = |root: String, version: &str| Network {
-            genesis_root: root,
+        let n = Network {
+            genesis_root: [0xab; 32],
             genesis_time: 1_700_000_000,
-            forks: vec![Fork {
-                epoch: 0,
-                version: version.into(),
-                layout: Layout::Electra,
-            }],
+            forks: vec![Fork::new(0, [7, 0, 0, 10], Layout::Electra)],
         };
-        let root = hex([0xab; 32]);
-        network(root.clone(), "0700000a").validate().unwrap();
+        let mut source = serde_json::to_value(&n).unwrap();
+        assert_eq!(source["forks"][0]["version"], "0700000a");
         assert_eq!(
-            network(root.clone(), "0700000a").forks[0],
-            Fork::new(0, [7, 0, 0, 10], Layout::Electra)
+            serde_json::from_value::<Network>(source.clone()).unwrap(),
+            n
         );
-        for version in [
+        for bad in [
             "0x0700000a",
             "0700000A",
             "0700000",
@@ -420,27 +413,20 @@ mod tests {
             " 700000a",
             "",
         ] {
-            assert_eq!(
-                network(root.clone(), version).validate().unwrap_err(),
-                "Fork schedule hex form",
-                "{version}"
-            );
+            source["forks"][0]["version"] = serde_json::json!(bad);
+            assert!(serde_json::from_value::<Network>(source.clone()).is_err());
         }
-        for other in [
+        source["forks"][0]["version"] = serde_json::json!("0700000a");
+        let root = hex(n.genesis_root);
+        for bad in [
             format!("0x{root}"),
             root.to_uppercase(),
             root[2..].to_string(),
             format!("{root}00"),
         ] {
-            assert_eq!(
-                network(other.clone(), "0700000a").validate().unwrap_err(),
-                "Fork schedule hex form",
-                "{other}"
-            );
+            source["genesis_root"] = serde_json::json!(bad);
+            assert!(serde_json::from_value::<Network>(source.clone()).is_err());
         }
-        // (The forms that are refused are bytes all the same: it is the
-        // text that is held to one form.)
-        assert_eq!(bytes::<4>("0x0700000A").unwrap(), [7, 0, 0, 10]);
     }
     #[test]
     fn the_wire_reader_requires_the_right_kind_bounded_and_complete() {
@@ -478,7 +464,7 @@ mod tests {
         let Witness::Update(mut u) = witness(&f["proofs"]["deposit_update"]["witness"]) else {
             panic!()
         };
-        u.network.genesis_root = "aa".repeat(32);
+        u.network.genesis_root = [0xaa; 32];
         assert!(u.check().is_err());
         let Witness::Update(mut u) = witness(&f["proofs"]["deposit_update"]["witness"]) else {
             panic!()
@@ -571,13 +557,13 @@ mod sepolia_tests {
                 .network
                 .forks
                 .iter()
-                .map(|f| (f.version.as_str(), f.layout))
+                .map(|f| (f.version, f.layout))
                 .collect::<Vec<_>>(),
             [
-                ("90000073", Layout::Deneb),
-                ("90000074", Layout::Electra),
-                ("90000075", Layout::Electra),
-                ("90000076", Layout::Gloas),
+                (plain("90000073").unwrap(), Layout::Deneb),
+                (plain("90000074").unwrap(), Layout::Electra),
+                (plain("90000075").unwrap(), Layout::Electra),
+                (plain("90000076").unwrap(), Layout::Gloas),
             ]
         );
         assert_eq!(before.network.forks[3].epoch * 32, FORK);
@@ -612,7 +598,7 @@ mod sepolia_tests {
         assert_eq!(b.execution.block_number, 11_849_735);
         assert_eq!(a.execution.block_number, 11_856_686);
         assert_eq!(
-            a.execution.block_hash,
+            hex(a.execution.block_hash),
             "9a8acc058dffdb10c5a143b937608aff8eb8d61ae94771a95b319529dbe7543d"
         );
         let ExecutionProof::BuiltOn(built_on) = &after.execution else {
@@ -633,7 +619,7 @@ mod sepolia_tests {
         assert_eq!(fact.network, after().check().unwrap().network);
         assert_eq!(fact.execution.block_number, 12_382_586);
         assert_eq!(
-            fact.execution.block_hash,
+            hex(fact.execution.block_hash),
             "f0ec65113bd755dd9b78d37406a78ab7cf0af0b4db26045e6a62d1046e1eb012"
         );
     }
@@ -665,19 +651,19 @@ mod sepolia_tests {
     fn the_signature_is_under_the_version_of_its_side_of_the_fork() {
         // The version of the wrong side, on each side.
         let mut u = after();
-        u.network.forks[3].version = "90000075".into();
+        u.network.forks[3].version = plain("90000075").unwrap();
         refused(u.check(), "Invalid Ethereum BLS signature");
         let mut u = before();
-        u.network.forks[2].version = "90000076".into();
+        u.network.forks[2].version = plain("90000076").unwrap();
         refused(u.check(), "Invalid Ethereum BLS signature");
         // The versions of the forks a signature is NOT of are not read.
         let mut u = after();
         for fork in &mut u.network.forks[..3] {
-            fork.version = "00000000".into();
+            fork.version = plain("00000000").unwrap();
         }
         u.check().unwrap();
         let mut u = before();
-        u.network.forks[3].version = "00000000".into();
+        u.network.forks[3].version = plain("00000000").unwrap();
         u.check().unwrap();
     }
     /// THE FACTS ARE THOSE OF THE HEADER THAT HASHES TO THE PROVEN HASH,
@@ -702,9 +688,9 @@ mod sepolia_tests {
             panic!()
         };
         let state_root = execution_header(&own).unwrap().state_root;
-        let mut changed = state_root.clone().into_bytes();
-        changed[0] = if changed[0] == b'0' { b'1' } else { b'0' };
-        proof.header = own.replace(&state_root, std::str::from_utf8(&changed).unwrap());
+        let mut changed = state_root;
+        changed[0] ^= 1;
+        proof.header = own.replace(&hex(state_root), &hex(changed));
         assert_ne!(proof.header, own);
         assert_ne!(
             execution_header(&proof.header).unwrap().state_root,

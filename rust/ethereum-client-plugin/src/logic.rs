@@ -11,15 +11,15 @@ use psibase_client_plugin::{Error, Result};
 /// An Ethereum address a person typed: 40 hex digits, with or without
 /// `0x`. Answers the 40 digits in lower case.
 pub fn address(text: &str) -> Result<String> {
+    Ok(queries::hex(&address_bytes(text)?))
+}
+
+/// Read a UI address directly into the fixed-width contract field.
+pub fn address_bytes(text: &str) -> Result<[u8; 20]> {
     let text = text.trim();
-    let hex = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    if hex.len() != 40 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Error::new("an Ethereum address is 0x and 40 hex digits"));
-    }
-    Ok(hex.to_lowercase())
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    crate::evm::address_bytes(hex)
+        .ok_or_else(|| Error::new("an Ethereum address is 0x and 40 hex digits"))
 }
 
 // ---------------------------------------------------------------- Ethereum calls
@@ -53,11 +53,6 @@ fn padded(address: &[u8]) -> [u8; 32] {
     let mut word = [0; 32];
     word[32 - address.len().min(20)..].copy_from_slice(&address[..address.len().min(20)]);
     word
-}
-
-/// The 20 bytes of an address held as hex digits.
-fn address_of(hex: &str) -> Result<[u8; 20]> {
-    ethrelay_core::bytes(hex).map_err(|_| Error::new("an Ethereum address is 0x and 40 hex digits"))
 }
 
 /// `units` of a coin in the coin's smallest part, as a call carries an
@@ -119,7 +114,7 @@ pub fn deposit_call(
         data.extend_from_slice(&account.to_be_bytes());
         return Ok(EthCall {
             chain_id: bridge.chain_id,
-            to: bridge.vault.clone(),
+            to: queries::hex(&bridge.vault),
             value_wei: (units as u128 * WEI_PER_UNIT).to_string(),
             data,
             text: format!(
@@ -137,7 +132,7 @@ pub fn deposit_call(
     data.extend_from_slice(&account.to_be_bytes());
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!(
@@ -164,7 +159,7 @@ pub fn approve_call(bridge: &queries::Bridge, coin: &api::Coin, units: u64) -> R
     let amount =
         smallest(units, coin).ok_or_else(|| Error::new("that is more than the coin can count"))?;
     let mut data = APPROVE_SELECTOR.to_vec();
-    data.extend_from_slice(&padded(&address_of(&bridge.vault)?));
+    data.extend_from_slice(&padded(&bridge.vault));
     data.extend_from_slice(&amount);
     Ok(EthCall {
         chain_id: bridge.chain_id,
@@ -173,7 +168,7 @@ pub fn approve_call(bridge: &queries::Bridge, coin: &api::Coin, units: u64) -> R
         data,
         text: format!(
             "Allow the vault (0x{}) to take {} from you: a call to the coin at 0x{}",
-            bridge.vault,
+            queries::hex(&bridge.vault),
             amount_words(units, coin),
             queries::hex(&coin.contract)
         ),
@@ -191,7 +186,7 @@ pub fn revoke_call(bridge: &queries::Bridge, coin: &api::Coin) -> Result<EthCall
         ));
     }
     let mut data = APPROVE_SELECTOR.to_vec();
-    data.extend_from_slice(&padded(&address_of(&bridge.vault)?));
+    data.extend_from_slice(&padded(&bridge.vault));
     data.extend_from_slice(&[0; 32]);
     Ok(EthCall {
         chain_id: bridge.chain_id,
@@ -200,7 +195,7 @@ pub fn revoke_call(bridge: &queries::Bridge, coin: &api::Coin) -> Result<EthCall
         data,
         text: format!(
             "Set what the vault (0x{}) may take of {} back to nothing: the coin at 0x{} may refuse a new amount otherwise",
-            bridge.vault,
+            queries::hex(&bridge.vault),
             coin.label,
             queries::hex(&coin.contract)
         ),
@@ -216,14 +211,13 @@ pub fn register_call(
     contract: &str,
 ) -> Result<EthCall> {
     open(bridge)?;
-    let contract = address(contract)?;
-    let bytes = address_of(&contract)?;
+    let bytes = address_bytes(contract)?;
     if bytes == [0; 20] {
         return Err(Error::new(
             "that is no contract: ETH is the bridge's already",
         ));
     }
-    if contract == bridge.vault {
+    if bytes == bridge.vault {
         return Err(Error::new("that is the vault itself, not a coin"));
     }
     if let Some(coin) = coins.iter().find(|coin| coin.contract == bytes) {
@@ -232,11 +226,12 @@ pub fn register_call(
             coin.label
         )));
     }
+    let contract = queries::hex(&bytes);
     let mut data = REGISTER_SELECTOR.to_vec();
     data.extend_from_slice(&padded(&bytes));
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!(
@@ -293,7 +288,7 @@ pub fn batch_call(
     }
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!("Execute batch {}: {}", batch.nonce, sums.join(", ")),
@@ -305,13 +300,14 @@ pub fn batch_call(
 /// coin for that address is sent on to it.
 pub fn claim_call(bridge: &queries::Bridge, coin: &api::Coin, recipient: &str) -> Result<EthCall> {
     open(bridge)?;
-    let recipient = address(recipient)?;
+    let recipient = address_bytes(recipient)?;
     let mut data = CLAIM_SELECTOR.to_vec();
     data.extend_from_slice(&padded(&coin.contract));
-    data.extend_from_slice(&padded(&address_of(&recipient)?));
+    data.extend_from_slice(&padded(&recipient));
+    let recipient = queries::hex(&recipient);
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!(
@@ -329,11 +325,6 @@ pub fn claimable(coin: &[u8; 20], recipient: &[u8; 20]) -> Vec<u8> {
     data.extend_from_slice(&padded(coin));
     data.extend_from_slice(&padded(recipient));
     data
-}
-
-/// The bytes hex digits say; none: they are not whole bytes of hex.
-pub fn bytes_of(hex: &str) -> Option<Vec<u8>> {
-    crate::evm::unhex(hex)
 }
 
 // ---------------------------------------------------------------- proofs
@@ -534,13 +525,13 @@ mod tests {
     fn bridge() -> queries::Bridge {
         queries::Bridge {
             chain_id: 1337,
-            vault: "ab".repeat(20),
+            vault: [0xab; 20],
             paused: false,
             fee_bps: 10,
             publisher_bps: 5000,
             withdrawal_fee: 1000,
             batch_size: 1,
-            treasury: "treasury".to_string(),
+            treasury: psibase::account!("treasury"),
             signers: vec![],
             batch: None,
         }
@@ -811,7 +802,7 @@ mod tests {
         let coins = [ether(), tether()];
         let pays = |token: u32, units: u64| queries::Payment {
             token,
-            receiver: "cd".repeat(20),
+            receiver: [0xcd; 20],
             units,
         };
         let batch = queries::Batch {
@@ -820,10 +811,10 @@ mod tests {
             gathered: 0b011,
             made: 1_700_000_000,
             settled: 0,
-            block: String::new(),
-            digest: "11".repeat(32),
+            block: [0; 32],
+            digest: [0x11; 32],
             payments: vec![pays(7, 300_000), pays(7, 500_000)],
-            signatures: vec!["51".repeat(65), "52".repeat(65)],
+            signatures: vec![[0x51; 65], [0x52; 65]],
         };
         let detail = queries::BatchDetail {
             batch: batch.clone(),

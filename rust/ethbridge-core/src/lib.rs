@@ -4,8 +4,8 @@
 //! the vault's events, and the split of a deposit's fee.
 //!
 //! The relay supplies byte strings. Vault events borrow whole 32-byte
-//! ABI words directly from the receipt's data. Only the signing adapter
-//! knows about the signing provider's hex representation.
+//! ABI words directly from the receipt's data. Digests, keys and signatures
+//! cross the signing boundary as bytes.
 use ethrelay_core::{self as eth, ensure, keccak, Result};
 use sha3::{Digest, Keccak256};
 

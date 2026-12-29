@@ -17,7 +17,7 @@ impl TryFrom<ForkJson> for Fork {
     fn try_from(f: ForkJson) -> Result<Self> {
         Ok(Self {
             epoch: f.epoch,
-            version: f.version,
+            version: plain(&f.version)?,
             layout: match (f.electra, f.gloas) {
                 (false, false) => Layout::Deneb,
                 (true, false) => Layout::Electra,
@@ -31,7 +31,7 @@ impl From<Fork> for ForkJson {
     fn from(f: Fork) -> Self {
         Self {
             epoch: f.epoch,
-            version: f.version,
+            version: hex(f.version),
             electra: f.layout >= Layout::Electra,
             gloas: f.layout == Layout::Gloas,
         }

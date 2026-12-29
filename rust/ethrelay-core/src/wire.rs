@@ -14,18 +14,6 @@ pub enum Proof {
     Account(State),
 }
 #[derive(PsszPack, PsszUnpack, PsszView)]
-pub struct Schedule {
-    genesis: Hash,
-    time: u64,
-    forks: Vec<Change>,
-}
-#[derive(PsszPack, PsszUnpack, PsszView)]
-pub struct Change {
-    epoch: u64,
-    version: [u8; 4],
-    layout: Layout,
-}
-#[derive(PsszPack, PsszUnpack, PsszView)]
 pub struct Block {
     slot: u64,
     proposer: u64,
@@ -50,7 +38,7 @@ pub struct Body {
 }
 #[derive(PsszPack, PsszUnpack, PsszView)]
 pub struct Initial {
-    network: Schedule,
+    network: Network,
     header: Block,
     committee: Members,
     committee_branch: Vec<Hash>,
@@ -58,7 +46,7 @@ pub struct Initial {
 }
 #[derive(PsszPack, PsszUnpack, PsszView)]
 pub struct Finality {
-    network: Schedule,
+    network: Network,
     committee: Members,
     attested: Block,
     finalized: Block,
@@ -72,10 +60,10 @@ pub struct Finality {
 }
 #[derive(PsszPack, PsszUnpack, PsszView)]
 pub struct Log {
-    root: Hash,
-    transaction: u64,
-    log: u32,
-    nodes: Vec<Vec<u8>>,
+    pub root: Hash,
+    pub transaction: u64,
+    pub log: u32,
+    pub nodes: Vec<Vec<u8>>,
 }
 #[derive(PsszPack, PsszUnpack, PsszView)]
 pub struct State {
@@ -95,23 +83,9 @@ fn nodes(values: &[String]) -> Result<Vec<Vec<u8>>> {
     ensure(values.len() <= 64, "Trie proof node limit")?;
     values.iter().map(|v| raw(v, 65536)).collect()
 }
-pub(super) fn schedule(n: &Network) -> Result<Schedule> {
+fn schedule(n: &Network) -> Result<Network> {
     n.validate()?;
-    Ok(Schedule {
-        genesis: plain(&n.genesis_root)?,
-        time: n.genesis_time,
-        forks: n
-            .forks
-            .iter()
-            .map(|f| {
-                Ok(Change {
-                    epoch: f.epoch,
-                    version: plain(&f.version)?,
-                    layout: f.layout,
-                })
-            })
-            .collect::<Result<_>>()?,
-    })
+    Ok(n.clone())
 }
 fn block(b: &Beacon) -> Result<Block> {
     Ok(Block {
@@ -203,7 +177,7 @@ pub fn matches_fact(f: &Fact, bytes: &[u8]) -> Result<bool> {
 fn fixed<const N: usize>(v: View<[u8; N]>) -> [u8; N] {
     v.bytes().try_into().expect("validated fixed-width bytes")
 }
-fn layout(f: View<Change>) -> Result<Layout> {
+fn layout(f: View<NetworkFork>) -> Result<Layout> {
     match f.layout().raw_value() {
         0 => Ok(Layout::Deneb),
         1 => Ok(Layout::Electra),
@@ -211,7 +185,7 @@ fn layout(f: View<Change>) -> Result<Layout> {
         _ => Err("Unknown Ethereum fork layout".into()),
     }
 }
-fn validate(n: View<Schedule>) -> Result<()> {
+fn validate(n: View<Network>) -> Result<()> {
     let forks = n.forks();
     ensure(
         !forks.is_empty() && forks.len() <= 16,
@@ -227,29 +201,52 @@ fn validate(n: View<Schedule>) -> Result<()> {
     }
     Ok(())
 }
-fn fork(n: View<Schedule>, slot: u64) -> Result<View<Change>> {
+fn fork(n: View<Network>, slot: u64) -> Result<View<NetworkFork>> {
     n.forks()
         .iter()
         .filter(|f| f.epoch().get() <= slot / 32)
         .last()
         .ok_or_else(|| "Unsupported pre-Deneb fork".into())
 }
-pub(super) fn network_root(data: &[u8]) -> String {
-    hex(committed(b"psibase.ethereum.network.v2\0", data))
+pub(super) fn network_root(data: &[u8]) -> Hash {
+    committed(b"psibase.ethereum.network.v2\0", data)
+}
+/// The verifier processes 5, 17 or 512 leaves. Walking borrowed fields
+/// needs only one unfinished subtree per height, including zero padding.
+fn subtree(leaves: impl ExactSizeIterator<Item = Hash>) -> Hash {
+    let count = leaves.len();
+    assert!((1..=512).contains(&count));
+    let width = count.next_power_of_two();
+    let mut levels = [[0; 32]; 10];
+    for (index, mut root) in leaves
+        .chain(std::iter::repeat([0; 32]))
+        .take(width)
+        .enumerate()
+    {
+        let height = index.trailing_ones() as usize;
+        for left in &levels[..height] {
+            root = pair(*left, root);
+        }
+        levels[height] = root;
+    }
+    levels[width.trailing_zeros() as usize]
 }
 fn block_root(b: View<Block>) -> Hash {
-    tree(vec![
-        uint(b.slot().get()),
-        uint(b.proposer().get()),
-        fixed(b.parent()),
-        fixed(b.state()),
-        fixed(b.body()),
-    ])
+    subtree(
+        [
+            uint(b.slot().get()),
+            uint(b.proposer().get()),
+            fixed(b.parent()),
+            fixed(b.state()),
+            fixed(b.body()),
+        ]
+        .into_iter(),
+    )
 }
-fn signature_root(n: View<Schedule>, header: View<Block>, slot: u64) -> Result<Hash> {
+fn signature_root(n: View<Network>, header: View<Block>, slot: u64) -> Result<Hash> {
     let mut version = [0; 32];
     version[..4].copy_from_slice(fork(n, slot.saturating_sub(1))?.version().bytes());
-    let data = pair(version, fixed(n.genesis()));
+    let data = pair(version, fixed(n.genesis_root()));
     let mut domain = [0; 32];
     domain[0] = 7;
     domain[4..].copy_from_slice(&data[..28]);
@@ -263,7 +260,7 @@ fn committee(c: View<Members>) -> Result<Hash> {
         hash(&padded)
     };
     Ok(pair(
-        tree(c.keys().iter().map(leaf).collect()),
+        subtree(c.keys().iter().map(leaf)),
         leaf(c.aggregate()),
     ))
 }
@@ -278,12 +275,7 @@ fn execution(body: View<Body>, header: View<Block>, layout: Layout) -> Result<Ex
             .as_Header()
             .ok_or("A Gloas slot has no execution payload header: prove the header it builds on")?;
         let result = execution::header_bytes(rlp.bytes())?;
-        path(
-            bytes(&result.block_hash)?,
-            body.branch(),
-            BUILT_ON_BLOCK_HASH,
-            root,
-        )?;
+        path(result.block_hash, body.branch(), BUILT_ON_BLOCK_HASH, root)?;
         Ok(result)
     } else {
         let fields = body
@@ -292,7 +284,7 @@ fn execution(body: View<Body>, header: View<Block>, layout: Layout) -> Result<Ex
             .ok_or("Before Gloas the execution proof is the payload header")?;
         ensure(fields.len() == 17, "Deneb payload field count")?;
         path(
-            tree(fields.iter().map(fixed).collect()),
+            subtree(fields.iter().map(fixed)),
             body.branch(),
             EXECUTION_PAYLOAD,
             root,
@@ -316,9 +308,9 @@ fn initial(w: View<Initial>) -> Result<BootstrapFact> {
     )?;
     Ok(BootstrapFact {
         network: network_root(n.bytes()),
-        beacon: hex(block_root(h)),
+        beacon: block_root(h),
         slot,
-        committee: hex(root),
+        committee: root,
         execution: execution(w.execution(), h, rule)?,
     })
 }
@@ -361,7 +353,7 @@ fn finality(w: View<Finality>) -> Result<UpdateFact> {
             state.next_committee(),
             fixed(attested.state()),
         )?;
-        Some(hex(root))
+        Some(root)
     } else {
         ensure(
             w.next_branch().is_empty(),
@@ -406,11 +398,11 @@ fn finality(w: View<Finality>) -> Result<UpdateFact> {
     ensure(pairing.finalverify(None), "Invalid Ethereum BLS signature")?;
     Ok(UpdateFact {
         network: network_root(n.bytes()),
-        committee: hex(current),
+        committee: current,
         attested_slot,
         signature_slot,
         finalized_slot,
-        finalized_root: hex(finalized_root),
+        finalized_root,
         next_committee: next,
         execution: execution(w.execution(), finalized, payload)?,
     })
@@ -427,7 +419,7 @@ pub fn verify(bytes: &[u8]) -> Result<Fact> {
     } else if let Some(v) = w.as_Header() {
         Ok(Fact::Header(execution::header_bytes(v.bytes())?))
     } else if let Some(v) = w.as_Receipt() {
-        Ok(Fact::Receipt(execution::receipt(
+        Ok(Fact::Receipt(execution::receipt_bytes(
             fixed(v.root()),
             v.transaction().get(),
             v.log().get(),

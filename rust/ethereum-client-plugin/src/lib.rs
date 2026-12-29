@@ -75,48 +75,40 @@ pub(crate) fn signed_in() -> Result<String> {
 // THE READS
 // ---------------------------------------------------------------------------
 
-/// The text of the query a read is made by. `user` is an account name the
-/// host gave: it is checked all the same, so that nothing can end the
-/// query's string.
-pub fn query_of(need: &Need, user: &str) -> Result<String> {
+/// Bind the host's account to a prepared query as its native account number.
+pub fn query_of(need: &Need, user: &str) -> Result<Vec<u8>> {
     let named = || {
         if user.is_empty()
-            || !user
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         {
             return Err(Error::new("not an account name"));
         }
-        Ok(user)
+        psibase::AccountNumber::from_exact(user).map_err(|_| Error::new("not an account name"))
     };
     match need {
-        Need::Public => Ok(queries::PUBLIC_QUERY.to_string()),
-        Need::Mine => Ok(queries::mine_query(named()?)),
-        Need::Held(tokens) => {
-            if tokens.len() > queries::MAX_COINS {
-                return Err(Error::new("at most 50 coins at a time"));
-            }
-            Ok(queries::held_query(named()?, tokens))
-        }
-        Need::Batch(nonce) => Ok(queries::batch_query(*nonce)),
-        Need::Credited(ids) => Ok(queries::credited_query(ids)),
+        Need::Public => queries::public_query(),
+        Need::Mine => queries::mine_query(named()?),
+        Need::Held(tokens) => queries::held_query(named()?, tokens),
+        Need::Batch(nonce) => queries::batch_query(*nonce),
+        Need::Credited(ids) => queries::credited_query(ids),
     }
+    .map_err(Error::new)
 }
 
 /// What the query service's answer to a read says.
-pub fn value_of(need: &Need, text: &str) -> Result<Value> {
+pub fn value_of(need: &Need, body: &[u8]) -> Result<Value> {
     match need {
-        Need::Public => queries::public_of(text).map(Value::Public),
-        Need::Mine => queries::mine_of(text).map(Value::Mine),
-        Need::Held(tokens) => queries::held_of(text).and_then(|held| {
+        Need::Public => queries::public_of(body).map(Value::Public),
+        Need::Mine => queries::mine_of(body).map(Value::Mine),
+        Need::Held(tokens) => queries::held_of(body).and_then(|held| {
             if held.len() == tokens.len() {
                 Ok(Value::Held(held))
             } else {
                 Err("the bridge's answer could not be read".to_string())
             }
         }),
-        Need::Batch(_) => queries::batch_of(text).map(Value::Batch),
-        Need::Credited(ids) => queries::credited_of(text).and_then(|credited| {
+        Need::Batch(_) => queries::batch_of(body).map(Value::Batch),
+        Need::Credited(ids) => queries::credited_of(body).and_then(|credited| {
             if credited.len() == ids.len() {
                 Ok(Value::Credited(credited))
             } else {
@@ -130,26 +122,14 @@ pub fn value_of(need: &Need, text: &str) -> Result<Value> {
 /// Makes one read, for `user`: its value and the block it was read at (0:
 /// the node did not say).
 pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
-    let (text, block) = read_text(query_of(need, user)?).await?;
-    Ok((value_of(need, &text)?, block))
+    let (body, block) = read_pql(query_of(need, user)?).await?;
+    Ok((value_of(need, &body)?, block))
 }
 
-/// One read of the bridge's query service: its answer's text and the
-/// block it was read at (0: the node did not say).
-pub(crate) async fn read_text(asked: String) -> Result<(String, u32)> {
-    let stamped = match host::read(asked.clone()).await {
-        Ok(read) => read,
-        // (A client without that service: the plain query, whose answer
-        // says no block.)
-        Err(e) if e.is_unknown_method() => psibase_client_plugin::stamp::Stamped {
-            body: host::query(asked).await?.into_bytes(),
-            block: None,
-        },
-        Err(e) => return Err(e),
-    };
-    let text = String::from_utf8(stamped.body)
-        .map_err(|_| Error::new("the bridge's answer could not be read"))?;
-    Ok((text, stamped.block.map_or(0, |block| block.number)))
+/// Return the binary reply with its block stamp (zero when not provided).
+pub(crate) async fn read_pql(asked: Vec<u8>) -> Result<(Vec<u8>, u32)> {
+    let stamped = host::proxy().read(host::Query::pql(asked)).await?;
+    Ok((stamped.body, stamped.block.map_or(0, |block| block.number)))
 }
 
 /// The bridge's terms and ETH's totals: as they are kept for the open
@@ -241,7 +221,7 @@ async fn held_now(user: &str, token: u32) -> Result<u64> {
 /// it, or, where no events are sent, it is read again.
 async fn send(action: psibase::Action) -> Result<String> {
     let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    transaction.add(action.method.to_string(), action.rawData);
     let applied = transaction.submit().await?;
     live::own_command();
     Ok(applied.id)
@@ -252,7 +232,7 @@ async fn send(action: psibase::Action) -> Result<String> {
 /// transaction is refused.
 async fn send_shown(action: psibase::Action, did: Did) -> Result<String> {
     let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    transaction.add(action.method.to_string(), action.rawData);
     let shown = live::begin(did);
     match transaction.submit().await {
         Ok(applied) => {
@@ -364,7 +344,7 @@ impl ApiHandler for Bridge {
     async fn withdraw(&self, token: u32, address: String, amount: u64) -> Result<String> {
         own_view_only()?;
         let user = signed_in()?;
-        let address = logic::address(&address)?;
+        let receiver = logic::address_bytes(&address)?;
         if amount == 0 {
             return Err(Error::new("an amount is more than nothing"));
         }
@@ -390,13 +370,10 @@ impl ApiHandler for Bridge {
         let held = held_now(&user, coin.token).await?;
         // (The coin's token, and the address as its 20 bytes: the
         // service's action takes no text.)
-        let receiver: [u8; 20] = logic::bytes_of(&address)
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| Error::new("an Ethereum address is 0x and 40 hex digits"))?;
         let action = Service::pack().withdraw(coin.token, receiver, amount);
         let did = Did::Withdraw {
             token: coin.token,
-            address,
+            address: receiver,
             amount,
             fee,
         };
@@ -456,7 +433,7 @@ impl ApiHandler for Bridge {
             }
         }
         transaction
-            .add(action.method.to_string(), action.rawData.to_vec())
+            .add(action.method.to_string(), action.rawData)
             .await?;
         // (Shown from here: the wallet has agreed, and the request is sent.)
         let shown = live::begin(did);
@@ -506,7 +483,7 @@ impl ApiHandler for Bridge {
             kept => kept,
         };
         let vault: Option<[u8; 20]> = bridge
-            .and_then(|bridge| ethrelay_core::bytes::<20>(&bridge.terms.vault).ok());
+            .map(|bridge| bridge.terms.vault);
         let proofs = logic::proofs(steps, vault.as_ref())?;
         let count = proofs.len();
         let mut ids = Vec::with_capacity(count);

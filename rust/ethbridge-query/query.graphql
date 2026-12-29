@@ -14,6 +14,12 @@ scalar Signature
 "Bytes, of any number."
 scalar Bytes
 
+"The four bytes of the version active at this fork."
+scalar ForkVersion
+
+"The relay's layout enum for verification at this fork."
+scalar ForkLayout
+
 type Query {
   """
   The bridge's terms; null before the bridge is set up. Anybody's to
@@ -85,7 +91,7 @@ type Bridge {
   withdrawalFee: UInt64!
   "How many queued withdrawals make a batch at once."
   batchSize: Int!
-  treasury: String!
+  treasury: AccountNumber!
   "The vault's three signers, two of whom must sign a batch."
   signers: [Signer!]!
   "The one batch outstanding; null: none is."
@@ -97,7 +103,7 @@ type Signer {
   "0, 1 or 2."
   index: Int!
   "The signing provider whose key it is."
-  provider: String!
+  provider: AccountNumber!
   "The key's Ethereum address."
   address: Address!
 }
@@ -153,7 +159,7 @@ type Deposit {
   fee: UInt64!
   bounty: UInt64!
   "Who published the proof."
-  publisher: String!
+  publisher: AccountNumber!
   "The Ethereum block it was proven in."
   block: Hash!
   "When it was credited (seconds since 1970)."
@@ -251,11 +257,8 @@ relay's own app says its state as it changes, for what is shown; it
 does not say these.)
 """
 type RelayHeld {
-  """
-  The Ethereum network the relay follows, as it keeps it: JSON, its
-  genesis validators root, its genesis time and its fork schedule.
-  """
-  network: String!
+  "The genesis validators root, genesis time and fork schedule."
+  network: RelayNetwork!
   "The sync-committee period the relay is in."
   period: UInt64!
   "The root of that period's committee."
@@ -268,4 +271,16 @@ type RelayHeld {
   "The finalized beacon block the relay holds: its slot and its root."
   slot: UInt64!
   root: Hash!
+}
+
+type RelayNetwork {
+  genesisRoot: Hash!
+  genesisTime: UInt64!
+  forks: [RelayFork!]!
+}
+
+type RelayFork {
+  epoch: UInt64!
+  version: ForkVersion!
+  layout: ForkLayout!
 }

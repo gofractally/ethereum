@@ -12,7 +12,7 @@ pub mod query {
     ];
     /// What the query expects of the fields it uses: a service whose
     /// definitions differ answers `OtherDefinitions`.
-    pub const SIGNATURE: u64 = 0xf528ca83d454b58b;
+    pub const SIGNATURE: u64 = 0xa0c2745547c99981;
     /// The text it was prepared from.
     pub const TEXT: &str = "query { relay { network slot root time period kept capacity staleAt expiresAt paused reason } headers { number hash } }";
     /// The unit index and the response key of each field: what the path
@@ -62,11 +62,11 @@ pub mod query {
     #[derive(Clone, Debug, PartialEq, ::psio::PsszPack, ::psio::PsszUnpack)]
     pub struct DataRelay {
         /// `network`
-        pub network: ::std::string::String,
+        pub network: [u8;32],
         /// `slot`
         pub slot: u64,
         /// `root`
-        pub root: ::std::string::String,
+        pub root: [u8;32],
         /// `time`
         pub time: u64,
         /// `period`
@@ -86,12 +86,12 @@ pub mod query {
     }
 
     /// What is selected on `Header`.
-    #[derive(Clone, Debug, PartialEq, ::psio::PsszPack, ::psio::PsszUnpack)]
+    #[derive(Clone, Debug, PartialEq, Eq, ::psio::PsszPack, ::psio::PsszUnpack)]
     pub struct DataHeaders {
         /// `number`
         pub number: u64,
         /// `hash`
-        pub hash: ::std::string::String,
+        pub hash: [u8;32],
     }
 
     /// What is selected on `Query`.

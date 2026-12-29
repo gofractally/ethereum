@@ -25,6 +25,7 @@ removes its temporary build directory on exit. Set `CARGO_TARGET_DIR` to
 an absolute path outside the project to reuse compiled artifacts.
 
 The native workspace covers bridge rules, relay proof verification, signing
-and the fixture generator. The tests use local vectors, including saved
+and the fixture generator. The bridge tests also compile the client plugin’s
+Ethereum RPC adapter against the verifier with saved Sepolia responses. The tests use local vectors, including saved
 mainnet and Sepolia evidence. They need no running chain, account or private
 credentials. Use PsiDE for the service, plugin and browser tests.

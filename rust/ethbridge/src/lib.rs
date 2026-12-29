@@ -479,10 +479,10 @@ pub mod tables {
         pub payments_hash: Hash,
         pub digest: Hash,
         /// The signing app's request of each of the three signers.
-        pub signing_requests: Vec<u64>,
+        pub signing_requests: [u64; 3],
         /// Each signer's signature as the vault reads it (65 bytes), or
         /// nothing while it is not gathered.
-        pub signatures: Vec<Vec<u8>>,
+        pub signatures: [Option<[u8; 65]>; 3],
         pub status: u8,
         /// The Ethereum block its execution was proven in (zeros before).
         pub block: Hash,
@@ -699,38 +699,33 @@ fn say_request(r: &Request) {
 }
 /// The two signatures a batch's call is made with, in the order the vault
 /// asks for (by signer address), once two are gathered; none before.
-pub fn call_signatures(b: &Batch, signers: &[EthAddress; 3]) -> Vec<[u8; 65]> {
-    let mut ready: Vec<(EthAddress, [u8; 65])> = b
-        .signatures
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| Some((signers[i], <[u8; 65]>::try_from(s.as_slice()).ok()?)))
-        .collect();
-    if ready.len() < 2 {
-        return vec![];
+pub fn call_signatures(slots: [Option<&[u8; 65]>; 3], signers: &[EthAddress; 3]) -> Vec<[u8; 65]> {
+    // Sort indexes, keeping the signature bytes in the original row until selected.
+    let mut order = [0usize, 1, 2];
+    order.sort_unstable_by_key(|&i| signers[i]);
+    let mut ready = order.into_iter().filter_map(|i| slots[i]);
+    match (ready.next(), ready.next()) {
+        (Some(a), Some(b)) => vec![*a, *b],
+        _ => vec![],
     }
-    ready.sort_by(|a, b| a.0.cmp(&b.0));
-    ready[..2].iter().map(|s| s.1).collect()
 }
-/// The data of the call that executes a batch on the vault, once two
-/// signatures are gathered; nothing before. (Reads each payment's coin: at
-/// most 32 rows.)
-pub fn call_of(b: &Batch) -> Vec<u8> {
-    let signatures = call_signatures(b, &signers());
+/// Build the call from the same signed pair chosen for the public batch.
+/// Contract addresses are needed only for a ready call.
+pub fn call_of(b: psio::PsszView<'_, Batch>, signatures: &[[u8; 65]]) -> Vec<u8> {
     if signatures.len() < 2 {
         return vec![];
     }
     let payments: Vec<_> = b
-        .payments
+        .payments()
         .iter()
         .map(|p| bridge::Payment {
-            request: p.request,
-            coin: coin(p.token).contract,
-            receiver: p.receiver,
-            units: p.units,
+            request: p.request().get(),
+            coin: coin(p.token().get()).contract,
+            receiver: p.receiver().bytes().try_into().unwrap(),
+            units: p.units().get(),
         })
         .collect();
-    must(bridge::calldata(b.nonce, &payments, &signatures))
+    must(bridge::calldata(b.nonce().get(), &payments, signatures))
 }
 /// The Ethereum addresses of the three signers.
 pub fn signers() -> [EthAddress; 3] {
@@ -751,7 +746,7 @@ fn say_batch(b: &Batch) {
             .signatures
             .iter()
             .enumerate()
-            .filter(|(_, s)| !s.is_empty())
+            .filter(|(_, s)| s.is_some())
             .fold(0, |bits, (i, _)| bits | 1 << i),
         made: b.made,
         settled: b.settled,
@@ -767,7 +762,10 @@ fn say_batch(b: &Batch) {
                 })
                 .collect(),
         ),
-        signatures: psio::pssz::BoundedList(call_signatures(b, &signers())),
+        signatures: psio::pssz::BoundedList(call_signatures(
+            b.signatures.each_ref().map(Option::as_ref),
+            &signers(),
+        )),
     }
     .emit_public();
 }
@@ -869,7 +867,10 @@ prune!(prune_requests, RequestTable, get_index_by_finished);
 prune!(prune_batches, BatchTable, get_index_by_settled);
 
 // Runtime hash generated reproducibly from the pinned Solidity compiler.
-pub const VAULT_CODE_HASH: Hash = [0xc7, 0xaf, 0xc1, 0xdc, 0xd9, 0xf0, 0x40, 0xfa, 0xce, 0x37, 0xb8, 0x7a, 0x49, 0x5e, 0xf8, 0x81, 0xd0, 0x01, 0x21, 0x57, 0xcd, 0x68, 0x1f, 0xcd, 0x0d, 0xb4, 0x30, 0xf6, 0x46, 0x17, 0x69, 0xc6];
+pub const VAULT_CODE_HASH: Hash = [
+    0xc7, 0xaf, 0xc1, 0xdc, 0xd9, 0xf0, 0x40, 0xfa, 0xce, 0x37, 0xb8, 0x7a, 0x49, 0x5e, 0xf8, 0x81,
+    0xd0, 0x01, 0x21, 0x57, 0xcd, 0x68, 0x1f, 0xcd, 0x0d, 0xb4, 0x30, 0xf6, 0x46, 0x17, 0x69, 0xc6,
+];
 #[psibase::service(name = "eth", tables = "tables", ui_events = "crate::ui::BridgeUi")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -954,11 +955,7 @@ pub mod service {
             (h.state_root, vault),
             "Vault account anchor mismatch"
         );
-        assert_eq!(
-            a.code_hash,
-            VAULT_CODE_HASH,
-            "Unreviewed ETH vault runtime"
-        );
+        assert_eq!(a.code_hash, VAULT_CODE_HASH, "Unreviewed ETH vault runtime");
         let f = receipt(block, &configured_fact);
         let (identity, chain, addresses) = must(bridge::configured(f, &vault));
         assert_eq!(
@@ -1235,15 +1232,10 @@ pub mod service {
             nonce,
             &payments,
         ));
-        let mut signing_requests = Vec::with_capacity(3);
-        for i in 0..3u8 {
+        let signing_requests = [0u8, 1, 2].map(|i| {
             let key = CustodyTable::read().get_index_pk().get(&i).unwrap();
-            signing_requests.push(signing::Wrapper::call().requestHash(
-                key.key,
-                vec![0, 0],
-                digest,
-            ));
-        }
+            signing::Wrapper::call().requestHash(key.key, vec![0, 0], digest)
+        });
         for r in &mut requests {
             r.status = status::IN_BATCH;
             r.batch = Some(nonce);
@@ -1264,7 +1256,7 @@ pub mod service {
             payments_hash,
             digest,
             signing_requests,
-            signatures: vec![vec![]; 3],
+            signatures: [None; 3],
             status: batch_status::OUTSTANDING,
             block: [0; 32],
             made: time,
@@ -1300,9 +1292,13 @@ pub mod service {
                 && r.hash == b.digest,
             "ETH signature request binding"
         );
-        let signature = r.signature.as_slice().try_into().expect("ETH compact signature");
+        let signature = r
+            .signature
+            .as_slice()
+            .try_into()
+            .expect("ETH compact signature");
         b.signatures[signer as usize] =
-            must(bridge::recoverable(&key.public, &b.digest, signature)).to_vec();
+            Some(must(bridge::recoverable(&key.public, &b.digest, signature)));
         BatchTable::read_write().put(&b).unwrap();
         // (No coin's count changed: no coin is said.)
         say_batch(&b);
