@@ -91,7 +91,7 @@ pub fn held_query(owner: &str, tokens: &[u32]) -> String {
 
 /// Bytes as they are held: their hex digits, lower case.
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    ethrelay_core::hex(bytes)
 }
 /// A block's hash as it is held: its hex digits, and nothing for the
 /// zeros that stand for no block yet.
@@ -112,6 +112,14 @@ enum Bytes {
     Digits(String),
 }
 impl Bytes {
+    // The read adapter may supply scalar bytes as numbers or hex digits.
+    // Canonicalize at this boundary without a numbers -> hex -> bytes pass.
+    fn fixed<const N: usize, E: serde::de::Error>(self) -> Result<[u8; N], E> {
+        match self {
+            Bytes::Numbers(bytes) => bytes.try_into().map_err(|_| E::custom("invalid field width")),
+            Bytes::Digits(digits) => ethrelay_core::bytes(&digits).map_err(E::custom),
+        }
+    }
     fn hex(self) -> String {
         match self {
             Bytes::Numbers(bytes) => hex(&bytes),
@@ -132,9 +140,34 @@ fn block_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Er
         digits
     })
 }
-/// The same, where none may be said (null).
-fn opt_hex_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
-    Ok(Option::<Bytes>::deserialize(from)?.map(Bytes::hex))
+/// The bytes of hex digits, two a byte. (No `0x`.)
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.as_bytes();
+    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    if digits.len() % 2 != 0 {
+        return None;
+    }
+    digits
+        .chunks(2)
+        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
+        .collect()
+}
+
+fn call_said<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+    match Bytes::deserialize(d)? {
+        Bytes::Numbers(bytes) => Ok(bytes),
+        Bytes::Digits(digits) => unhex(&digits)
+            .ok_or_else(|| serde::de::Error::custom("invalid Ethereum call bytes")),
+    }
+}
+fn hash_said<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+    Bytes::deserialize(d)?.fixed()
+}
+fn version_said<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 4], D::Error> {
+    Bytes::deserialize(d)?.fixed()
+}
+fn optional_hash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[u8; 32]>, D::Error> {
+    Option::<Bytes>::deserialize(d)?.map(Bytes::fixed).transpose()
 }
 fn hexes_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
     Ok(Vec::<Bytes>::deserialize(from)?
@@ -359,8 +392,8 @@ pub struct Mine {
 pub struct BatchDetail {
     pub batch: Batch,
     pub published: Vec<bool>,
-    #[serde(deserialize_with = "hex_said")]
-    pub call: String,
+    #[serde(deserialize_with = "call_said")]
+    pub call: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -429,7 +462,8 @@ pub fn credited_of(text: &str) -> Result<Vec<bool>, String> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RelayNetwork {
-    pub genesis_root: String,
+    #[serde(deserialize_with = "hash_said")]
+    pub genesis_root: [u8; 32],
     #[serde(deserialize_with = "u64_said")]
     pub genesis_time: u64,
     pub forks: Vec<RelayFork>,
@@ -439,7 +473,8 @@ pub struct RelayNetwork {
 pub struct RelayFork {
     #[serde(deserialize_with = "u64_said")]
     pub epoch: u64,
-    pub version: String,
+    #[serde(deserialize_with = "version_said")]
+    pub version: [u8; 4],
     pub layout: ethrelay_core::Layout,
 }
 
@@ -452,14 +487,14 @@ pub struct RelayHeld {
     pub network: RelayNetwork,
     #[serde(deserialize_with = "u64_said")]
     pub period: u64,
-    #[serde(deserialize_with = "hex_said")]
-    pub current: String,
-    #[serde(deserialize_with = "opt_hex_said")]
-    pub next: Option<String>,
+    #[serde(deserialize_with = "hash_said")]
+    pub current: [u8; 32],
+    #[serde(deserialize_with = "optional_hash")]
+    pub next: Option<[u8; 32]>,
     #[serde(deserialize_with = "u64_said")]
     pub slot: u64,
-    #[serde(deserialize_with = "hex_said")]
-    pub root: String,
+    #[serde(deserialize_with = "hash_said")]
+    pub root: [u8; 32],
 }
 /// What the relay holds, as [`proving_query`] is answered. `Ok(None)`:
 /// the relay is not set up.

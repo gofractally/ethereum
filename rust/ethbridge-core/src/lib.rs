@@ -3,10 +3,11 @@
 //! the vault (version "2": a payment names its coin), the exact reading of
 //! the vault's events, and the split of a deposit's fee.
 //!
-//! An address is 20 bytes and a hash 32, as bytes. Text appears only where
-//! another service's interface is text: the relay's facts (hex), and the
-//! signing app's keys and signatures (hex).
-use ethrelay_core::{self as eth, bytes, ensure, keccak, Result};
+//! The relay supplies byte strings. Vault events borrow whole 32-byte
+//! ABI words directly from the receipt's data. Only the signing adapter
+//! knows about the signing provider's hex representation.
+use ethrelay_core::{self as eth, ensure, keccak, Result};
+use sha3::{Digest, Keccak256};
 
 pub use ethrelay_core::Hash;
 /// An Ethereum address: an account, or a coin's contract.
@@ -38,11 +39,9 @@ fn address_word(a: &Address) -> Hash {
     r[12..].copy_from_slice(a);
     r
 }
-/// The Ethereum address of a secp256k1 public key (compressed, in hex: the
-/// signing app's form).
-pub fn public_address(public: &str) -> Result<Address> {
-    let p = secp256k1::PublicKey::from_slice(&hex::decode(public).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+/// The Ethereum address of a compressed secp256k1 public key.
+pub fn public_address(public: &[u8; 33]) -> Result<Address> {
+    let p = secp256k1::PublicKey::from_slice(public).map_err(|e| e.to_string())?;
     Ok(keccak(&p.serialize_uncompressed()[1..])[12..]
         .try_into()
         .unwrap())
@@ -66,15 +65,15 @@ pub fn payments_hash(payments: &[Payment]) -> Result<Hash> {
         !payments.is_empty() && payments.len() <= MAX_PAYMENTS,
         "ETH batch payment limit",
     )?;
-    let mut data = Vec::with_capacity(payments.len() * 48);
+    let mut data = Keccak256::new();
     for p in payments {
         ensure(p.units > 0, "Empty ETH payment")?;
         ensure(p.receiver != [0; 20], "Zero Ethereum recipient")?;
-        data.extend_from_slice(&p.coin);
-        data.extend_from_slice(&p.receiver);
-        data.extend_from_slice(&p.units.to_be_bytes());
+        data.update(p.coin);
+        data.update(p.receiver);
+        data.update(p.units.to_be_bytes());
     }
-    Ok(keccak(&data))
+    Ok(data.finalize().into())
 }
 
 /// The EIP-712 digest of batch `nonce` for the vault at `vault`: what two
@@ -88,40 +87,52 @@ pub fn digest(
     nonce: u64,
     payments: &[Payment],
 ) -> Result<Hash> {
-    // (The vault refuses a batch that pays the vault itself.)
+    Ok(digest_with_payments_hash(chain, vault, deployment, nonce, payments)?.0)
+}
+
+/// Compute both values for the chain record in a single pass over the payments.
+pub fn digest_with_payments_hash(
+    chain: u64,
+    vault: &Address,
+    deployment: &Hash,
+    nonce: u64,
+    payments: &[Payment],
+) -> Result<(Hash, Hash)> {
     ensure(
         payments.iter().all(|p| p.receiver != *vault),
         "The vault is no recipient",
     )?;
-    let mut data = vec![];
-    data.extend_from_slice(&keccak(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)"));
-    data.extend_from_slice(&keccak(b"PsibaseETHBridge"));
-    data.extend_from_slice(&keccak(b"2"));
-    data.extend_from_slice(&word(chain));
-    data.extend_from_slice(&address_word(vault));
-    data.extend_from_slice(deployment);
-    let domain = keccak(&data);
-    let mut body = keccak(b"Batch(uint256 nonce,bytes32 paymentsHash)").to_vec();
-    body.extend_from_slice(&word(nonce));
-    body.extend_from_slice(&payments_hash(payments)?);
-    let mut signed = vec![0x19, 0x01];
-    signed.extend_from_slice(&domain);
-    signed.extend_from_slice(&keccak(&body));
-    Ok(keccak(&signed))
+    let payments = payments_hash(payments)?;
+    let domain = Keccak256::new()
+        .chain_update(keccak(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)"))
+        .chain_update(keccak(b"PsibaseETHBridge"))
+        .chain_update(keccak(b"2"))
+        .chain_update(word(chain))
+        .chain_update(address_word(vault))
+        .chain_update(deployment)
+        .finalize();
+    let body = Keccak256::new()
+        .chain_update(keccak(b"Batch(uint256 nonce,bytes32 paymentsHash)"))
+        .chain_update(word(nonce))
+        .chain_update(payments)
+        .finalize();
+    let signed = Keccak256::new()
+        .chain_update([0x19, 0x01])
+        .chain_update(domain)
+        .chain_update(body)
+        .finalize();
+    Ok((signed.into(), payments))
 }
 
-/// A provider's signature (`signature`: r and s, in hex) of `hash` by the
-/// key `public` (compressed, in hex), as the vault reads it: r, s and v
-/// (27 or 28). Refused unless it is that key's signature, with a low s.
-pub fn recoverable(public: &str, hash: &Hash, signature: &str) -> Result<[u8; 65]> {
+/// Convert the provider's compact signature to the vault's r, s and v
+/// (27 or 28). Refuse any signature not made with this key or with a high s.
+pub fn recoverable(public: &[u8; 33], hash: &Hash, raw: &[u8; 64]) -> Result<[u8; 65]> {
     use secp256k1::{
         ecdsa::{RecoverableSignature, RecoveryId, Signature},
         Message, PublicKey, Secp256k1,
     };
-    let public = PublicKey::from_slice(&hex::decode(public).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let raw = bytes::<64>(signature)?;
-    let sig = Signature::from_compact(&raw).map_err(|e| e.to_string())?;
+    let public = PublicKey::from_slice(public).map_err(|e| e.to_string())?;
+    let sig = Signature::from_compact(raw).map_err(|e| e.to_string())?;
     let mut normalized = sig;
     normalized.normalize_s();
     ensure(normalized == sig, "High-S signature")?;
@@ -131,11 +142,10 @@ pub fn recoverable(public: &str, hash: &Hash, signature: &str) -> Result<[u8; 65
         .map_err(|e| e.to_string())?;
     for v in 0..2 {
         let id = RecoveryId::from_i32(v).unwrap();
-        let recoverable =
-            RecoverableSignature::from_compact(&raw, id).map_err(|e| e.to_string())?;
+        let recoverable = RecoverableSignature::from_compact(raw, id).map_err(|e| e.to_string())?;
         if secp.recover_ecdsa(&hash, &recoverable).ok() == Some(public) {
             let mut encoded = [0; 65];
-            encoded[..64].copy_from_slice(&raw);
+            encoded[..64].copy_from_slice(raw);
             encoded[64] = 27 + v as u8;
             return Ok(encoded);
         }
@@ -146,30 +156,33 @@ pub fn recoverable(public: &str, hash: &Hash, signature: &str) -> Result<[u8; 65
 /// The words of the data of `event`, written by the vault at `vault`:
 /// refused unless the log's address is the vault's, its one topic is the
 /// event's, and its data is exactly `count` words.
-fn words(fact: &eth::ReceiptFact, vault: &Address, event: &str, count: usize) -> Result<Vec<Hash>> {
+fn words<'a, const N: usize>(
+    fact: &'a eth::ReceiptFact,
+    vault: &Address,
+    event: &str,
+) -> Result<[&'a Hash; N]> {
     ensure(
-        fact.address == eth::hex(vault) && fact.topics == vec![eth::hex(keccak(event.as_bytes()))],
+        fact.address == *vault && fact.topics.as_slice() == [keccak(event.as_bytes())],
         "Wrong vault event",
     )?;
-    let data = hex::decode(&fact.data).map_err(|e| e.to_string())?;
-    ensure(data.len() == count * 32, "Vault event data length")?;
-    Ok(data
-        .chunks_exact(32)
-        .map(|d| d.try_into().unwrap())
-        .collect())
+    ensure(fact.data.len() == N * 32, "Vault event data length")?;
+    // Only the references are materialized. The ABI bytes remain in the validated log.
+    Ok(std::array::from_fn(|i| {
+        fact.data[32 * i..32 * (i + 1)].try_into().unwrap()
+    }))
 }
 /// A word that holds a number of 64 bits.
-fn small(w: Hash) -> Result<u64> {
+fn small(w: &Hash) -> Result<u64> {
     ensure(w[..24] == [0; 24], "Vault integer overflow")?;
     Ok(u64::from_be_bytes(w[24..].try_into().unwrap()))
 }
 /// A word that holds a number of 8 bits.
-fn tiny(w: Hash) -> Result<u8> {
+fn tiny(w: &Hash) -> Result<u8> {
     ensure(w[..31] == [0; 31], "Vault integer overflow")?;
     Ok(w[31])
 }
 /// A word that holds an address.
-fn padded(w: Hash) -> Result<Address> {
+fn padded(w: &Hash) -> Result<Address> {
     ensure(w[..12] == [0; 12], "Vault address padding")?;
     Ok(w[12..].try_into().unwrap())
 }
@@ -200,7 +213,7 @@ pub struct Deposited {
     pub units: u64,
 }
 pub fn deposit(fact: &eth::ReceiptFact, vault: &Address) -> Result<Deposited> {
-    let w = words(fact, vault, DEPOSITED, 4)?;
+    let w = words::<4>(fact, vault, DEPOSITED)?;
     let r = Deposited {
         id: small(w[0])?,
         owner: small(w[1])?,
@@ -217,8 +230,8 @@ pub fn deposit(fact: &eth::ReceiptFact, vault: &Address) -> Result<Deposited> {
 /// The vault's `BatchExecuted(uint256 nonce, bytes32 paymentsHash)`: the
 /// batch's number, and the hash of the payments the vault paid or kept.
 pub fn completed(fact: &eth::ReceiptFact, vault: &Address) -> Result<(u64, Hash)> {
-    let w = words(fact, vault, EXECUTED, 2)?;
-    Ok((small(w[0])?, w[1]))
+    let w = words::<2>(fact, vault, EXECUTED)?;
+    Ok((small(w[0])?, *w[1]))
 }
 
 /// The vault's `Registered(address coin, uint8 decimals, uint8 places,
@@ -235,7 +248,7 @@ pub struct Registered {
 /// [`MAX_DECIMALS`] decimals, a unit of exactly 10^(decimals - places), and
 /// a coin that is not ETH.
 pub fn registered(fact: &eth::ReceiptFact, vault: &Address) -> Result<Registered> {
-    let w = words(fact, vault, REGISTERED, 4)?;
+    let w = words::<4>(fact, vault, REGISTERED)?;
     let r = Registered {
         coin: padded(w[0])?,
         decimals: tiny(w[1])?,
@@ -247,7 +260,7 @@ pub fn registered(fact: &eth::ReceiptFact, vault: &Address) -> Result<Registered
             && r.decimals <= MAX_DECIMALS
             && r.places <= MAX_PLACES
             && r.places <= r.decimals
-            && w[3] == power_of_ten(r.decimals - r.places),
+            && *w[3] == power_of_ten(r.decimals - r.places),
         "Invalid coin registration",
     )?;
     Ok(r)
@@ -256,13 +269,13 @@ pub fn registered(fact: &eth::ReceiptFact, vault: &Address) -> Result<Registered
 /// The vault's `Configured(bytes32 deployment, uint256 chainId, address
 /// signer0, address signer1, address signer2)`.
 pub fn configured(fact: &eth::ReceiptFact, vault: &Address) -> Result<(Hash, u64, [Address; 3])> {
-    let w = words(fact, vault, CONFIGURED, 5)?;
+    let w = words::<5>(fact, vault, CONFIGURED)?;
     let mut keys = [[0; 20]; 3];
     for (key, word) in keys.iter_mut().zip(&w[2..]) {
         *key = padded(*word)?;
         ensure(*key != [0; 20], "Zero Ethereum signer")?;
     }
-    Ok((w[0], small(w[1])?, keys))
+    Ok((*w[0], small(w[1])?, keys))
 }
 
 /// A deposit's units, split: what its owner is credited, what the treasury
@@ -283,32 +296,34 @@ pub fn split(value: u64, fee_bps: u16, publisher_bps: u16) -> Result<(u64, u64, 
 pub fn calldata(nonce: u64, payments: &[Payment], signatures: &[[u8; 65]]) -> Result<Vec<u8>> {
     ensure(signatures.len() == 2, "Two signatures required")?;
     let _ = payments_hash(payments)?;
-    let count = word(payments.len() as u64);
-    let (mut coins, mut receivers, mut amounts) = (count.to_vec(), count.to_vec(), count.to_vec());
-    for p in payments {
-        coins.extend_from_slice(&address_word(&p.coin));
-        receivers.extend_from_slice(&address_word(&p.receiver));
-        amounts.extend_from_slice(&word(p.units));
-    }
-    let mut sigs = word(2).to_vec();
-    sigs.extend_from_slice(&word(64));
-    sigs.extend_from_slice(&word(64 + 128));
-    for sig in signatures {
-        sigs.extend_from_slice(&word(65));
-        sigs.extend_from_slice(sig);
-        sigs.resize(sigs.len() + 31, 0);
-    }
-    // Five words lead: the number, and where each of the four lists starts.
-    let lists = [&coins, &receivers, &amounts, &sigs];
-    let mut data = keccak(EXECUTE.as_bytes())[..4].to_vec();
+    // Five leading words, three uniformly sized lists and one signature list.
+    let list_size = 32 * (1 + payments.len());
+    let mut data = Vec::with_capacity(4 + 5 * 32 + 3 * list_size + 11 * 32);
+    data.extend_from_slice(&keccak(EXECUTE.as_bytes())[..4]);
     data.extend_from_slice(&word(nonce));
-    let mut at = 5 * 32;
-    for list in lists {
-        data.extend_from_slice(&word(at as u64));
-        at += list.len();
+    for i in 0..4 {
+        data.extend_from_slice(&word((5 * 32 + i * list_size) as u64));
     }
-    for list in lists {
-        data.extend_from_slice(list);
+    let count = word(payments.len() as u64);
+    data.extend_from_slice(&count);
+    for p in payments {
+        data.extend_from_slice(&address_word(&p.coin));
+    }
+    data.extend_from_slice(&count);
+    for p in payments {
+        data.extend_from_slice(&address_word(&p.receiver));
+    }
+    data.extend_from_slice(&count);
+    for p in payments {
+        data.extend_from_slice(&word(p.units));
+    }
+    data.extend_from_slice(&word(2));
+    data.extend_from_slice(&word(64));
+    data.extend_from_slice(&word(64 + 128));
+    for sig in signatures {
+        data.extend_from_slice(&word(65));
+        data.extend_from_slice(sig);
+        data.resize(data.len() + 31, 0);
     }
     Ok(data)
 }
@@ -316,6 +331,7 @@ pub fn calldata(nonce: u64, payments: &[Payment], signatures: &[[u8; 65]]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ethrelay_core::bytes;
     use serde_json::Value;
 
     /// The test evidence: what the checked-in vault did in an EVM
@@ -371,7 +387,12 @@ mod tests {
             );
             let mut signatures = vec![];
             for s in batch["signatures"].as_array().unwrap() {
-                let result = recoverable(text(&s["public"]), &hash, text(&s["compact"])).unwrap();
+                let result = recoverable(
+                    &bytes(text(&s["public"])).unwrap(),
+                    &hash,
+                    &bytes(text(&s["compact"])).unwrap(),
+                )
+                .unwrap();
                 assert_eq!(eth::hex(result), s["standard"]);
                 signatures.push(result)
             }
@@ -504,18 +525,26 @@ mod tests {
         for (index, signer) in signers.iter().enumerate() {
             assert_eq!(eth::hex(signer), f["signer_addresses"][index]);
             assert_eq!(
-                public_address(text(&f["signer_public_keys"][index])).unwrap(),
+                public_address(&bytes(text(&f["signer_public_keys"][index])).unwrap()).unwrap(),
                 *signer
             );
+        }
+    }
+
+    #[test]
+    fn vault_words_are_views_into_the_receipt() {
+        let f = fixture();
+        let receipt = fact(&f, "deposit");
+        let words = words::<4>(&receipt, &vault(&f), DEPOSITED).unwrap();
+        for (i, word) in words.iter().enumerate() {
+            assert_eq!(word.as_ptr(), receipt.data[32 * i..].as_ptr());
         }
     }
 
     /// `fact` with word `index` of its data replaced.
     fn with_word(fact: &eth::ReceiptFact, index: usize, word: Hash) -> eth::ReceiptFact {
         let mut changed = fact.clone();
-        changed
-            .data
-            .replace_range(index * 64..index * 64 + 64, &eth::hex(word));
+        changed.data[index * 32..index * 32 + 32].copy_from_slice(&word);
         changed
     }
     fn high(byte: usize) -> Hash {
@@ -540,32 +569,26 @@ mod tests {
             read(&changed, vault).unwrap_err()
         };
         // Another contract wrote it (a coin can write any event it likes).
-        assert_eq!(wrong(&|f| f.address = "00".repeat(20)), "Wrong vault event");
+        assert_eq!(wrong(&|f| f.address = [0; 20]), "Wrong vault event");
         let mut other = *vault;
         other[0] ^= 1;
         assert_eq!(read(fact, &other).unwrap_err(), "Wrong vault event");
         // Another event of the vault, no topic, or a second topic.
-        let topic = eth::hex(keccak(other_event.as_bytes()));
-        assert_eq!(
-            wrong(&|f| f.topics = vec![topic.clone()]),
-            "Wrong vault event"
-        );
+        let topic = keccak(other_event.as_bytes());
+        assert_eq!(wrong(&|f| f.topics = vec![topic]), "Wrong vault event");
         assert_eq!(wrong(&|f| f.topics.clear()), "Wrong vault event");
-        assert_eq!(
-            wrong(&|f| f.topics.push(f.topics[0].clone())),
-            "Wrong vault event"
-        );
+        assert_eq!(wrong(&|f| f.topics.push(f.topics[0])), "Wrong vault event");
         // A word more, a word less, a byte less, no data.
         assert_eq!(
-            wrong(&|f| f.data.push_str(&"00".repeat(32))),
+            wrong(&|f| f.data.extend_from_slice(&[0; 32])),
             "Vault event data length"
         );
         assert_eq!(
-            wrong(&|f| f.data.truncate(f.data.len() - 64)),
+            wrong(&|f| f.data.truncate(f.data.len() - 32)),
             "Vault event data length"
         );
         assert_eq!(
-            wrong(&|f| f.data.truncate(f.data.len() - 2)),
+            wrong(&|f| f.data.truncate(f.data.len() - 1)),
             "Vault event data length"
         );
         assert_eq!(wrong(&|f| f.data.clear()), "Vault event data length");
@@ -595,8 +618,8 @@ mod tests {
         }
         // The old vault's event, of three words, is not this vault's.
         let mut old = fact(&f, "deposit");
-        old.topics = vec![eth::hex(keccak(b"Deposit(uint64,uint64,uint64)"))];
-        old.data.truncate(3 * 64);
+        old.topics = vec![keccak(b"Deposit(uint64,uint64,uint64)")];
+        old.data.truncate(3 * 32);
         assert_eq!(deposit(&old, &vault).unwrap_err(), "Wrong vault event");
 
         // BatchExecuted(uint256,bytes32).
@@ -608,8 +631,8 @@ mod tests {
         // (Any 32 bytes are a hash: the service compares it to its batch's.)
         assert!(completed(&with_word(&good, 1, [0xff; 32]), &vault).is_ok());
         let mut old = good.clone();
-        old.topics = vec![eth::hex(keccak(b"BatchExecuted(uint256,bytes32,uint64)"))];
-        old.data.push_str(&"00".repeat(32));
+        old.topics = vec![keccak(b"BatchExecuted(uint256,bytes32,uint64)")];
+        old.data.extend_from_slice(&[0; 32]);
         assert_eq!(completed(&old, &vault).unwrap_err(), "Wrong vault event");
 
         // Registered(address,uint8,uint8,uint256).

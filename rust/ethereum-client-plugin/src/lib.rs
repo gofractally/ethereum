@@ -493,7 +493,7 @@ impl ApiHandler for Bridge {
         send(Service::pack().gather(batch, signer)).await
     }
 
-    async fn prove(&self, steps: String) -> Result<Vec<String>> {
+    async fn prove(&self, steps: Vec<api::ProofStep>) -> Result<Vec<String>> {
         own_view_only()?;
         signed_in()?;
         // Read whole before anything is sent: a step that cannot be
@@ -506,9 +506,8 @@ impl ApiHandler for Bridge {
             kept => kept,
         };
         let vault: Option<[u8; 20]> = bridge
-            .and_then(|bridge| logic::bytes_of(&bridge.terms.vault))
-            .and_then(|bytes| bytes.try_into().ok());
-        let proofs = logic::proofs(&steps, vault.as_ref())?;
+            .and_then(|bridge| ethrelay_core::bytes::<20>(&bridge.terms.vault).ok());
+        let proofs = logic::proofs(steps, vault.as_ref())?;
         let count = proofs.len();
         let mut ids = Vec::with_capacity(count);
         let mut failure = None;

@@ -348,7 +348,7 @@ pub struct RelayHeld {
 
 #[derive(psio::GraphqlObject)]
 pub struct RelayNetwork {
-    pub genesis_root: String,
+    pub genesis_root: Hash,
     pub genesis_time: u64,
     pub forks: Vec<RelayFork>,
 }
@@ -356,20 +356,14 @@ pub struct RelayNetwork {
 #[derive(psio::GraphqlObject)]
 pub struct RelayFork {
     pub epoch: u64,
-    pub version: String,
+    pub version: ForkVersion,
     pub layout: String,
 }
 
-/// A root of the relay's, which keeps it as 64 hex digits: its 32 bytes.
-/// (The relay writes each root itself, from evidence it has checked: one
-/// that is not 32 bytes is the state of a relay that is not this build's.
-/// No test's chain can make the relay hold one, so the refusal here is
-/// reached by none.)
-fn root_of(text: &str) -> Answer<Hash> {
-    ethrelay_core::bytes::<32>(text)
-        .map(Hash)
-        .map_err(|_| "the relay holds a root that is not 32 bytes".to_string())
-}
+bytes_scalar!(
+    ForkVersion([u8; 4]) as "ForkVersion",
+    "An Ethereum fork version, four bytes."
+);
 
 /// Whether the bridge is set up (its signers are known then).
 fn set_up() -> bool {
@@ -556,11 +550,11 @@ impl Query {
         };
         Ok(Some(RelayHeld {
             network: RelayNetwork {
-                genesis_root: held.network.genesis_root,
+                genesis_root: Hash(held.network.genesis_root),
                 genesis_time: held.network.genesis_time,
                 forks: held.network.forks.into_iter().map(|f| RelayFork {
                     epoch: f.epoch,
-                    version: f.version,
+                    version: ForkVersion(f.version),
                     layout: match f.layout {
                         ethrelay_core::Layout::Deneb => "Deneb",
                         ethrelay_core::Layout::Electra => "Electra",
@@ -569,10 +563,10 @@ impl Query {
                 }).collect(),
             },
             period: held.period,
-            current: root_of(&held.current)?,
-            next: held.next.as_deref().map(root_of).transpose()?,
+            current: Hash(held.current),
+            next: held.next.map(Hash),
             slot: held.finalized_slot,
-            root: root_of(&held.finalized_root)?,
+            root: Hash(held.finalized_root),
         }))
     }
 }

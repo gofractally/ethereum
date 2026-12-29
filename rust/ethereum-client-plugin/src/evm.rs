@@ -74,18 +74,7 @@ pub fn hex(bytes: &[u8]) -> String {
     ethrelay_core::hex(bytes)
 }
 
-/// The bytes of hex digits, two a byte. (No `0x`.)
-pub fn unhex(text: &str) -> Option<Vec<u8>> {
-    let digits = text.as_bytes();
-    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-    if digits.len() % 2 != 0 {
-        return None;
-    }
-    digits
-        .chunks(2)
-        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
-        .collect()
-}
+pub use crate::queries::unhex;
 
 /// An address as it is kept and said: 40 hex digits, lower case, no `0x`.
 pub fn address_text(address: &[u8; 20]) -> String {
@@ -94,7 +83,8 @@ pub fn address_text(address: &[u8; 20]) -> String {
 
 /// The 20 bytes of an address kept as 40 hex digits.
 pub fn address_bytes(text: &str) -> Option<[u8; 20]> {
-    unhex(text)?.try_into().ok()
+    if text.len() != 40 { return None; }
+    ethrelay_core::bytes(text).ok()
 }
 
 /// JSON-RPC's QUANTITY (`0x1a`), as a number. A node's answer: leading
@@ -115,6 +105,15 @@ pub fn quantity_small(value: &Value) -> Option<u64> {
 /// JSON-RPC's DATA (`0x` and hex, two digits a byte).
 pub fn data(value: &Value) -> Option<Vec<u8>> {
     unhex(value.as_str()?.strip_prefix("0x")?)
+}
+
+/// A fixed-width RPC DATA field, decoded directly into its final array.
+pub fn fixed_data<const N: usize>(value: &Value) -> Option<[u8; N]> {
+    let encoded = value.as_str()?;
+    if encoded.len() != 2 + 2 * N || !encoded.starts_with("0x") {
+        return None;
+    }
+    ethrelay_core::bytes(encoded).ok()
 }
 
 /// A number as JSON-RPC's QUANTITY.

@@ -67,10 +67,7 @@ fn boot(chain: &Chain, f: &Value) -> Result<(), Error> {
     at(chain, 9001);
     let action = ethrelay::Wrapper::pack_from(ethrelay::SERVICE).init(
         serde_json::from_value(f["network"].clone()).unwrap(),
-        f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
-            .as_str()
-            .unwrap()
-            .into(),
+        bytes32(&f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]),
         fact(f, "bootstrap"),
         32,
         57344,
@@ -86,10 +83,7 @@ fn proof_rejection_and_objective_commitment_binding(chain: Chain) -> Result<(), 
     let init = || {
         ethrelay::Wrapper::pack_from(ethrelay::SERVICE).init(
             serde_json::from_value(f["network"].clone()).unwrap(),
-            f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
-                .as_str()
-                .unwrap()
-                .into(),
+            bytes32(&f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]),
             fact(&f, "bootstrap"),
             32,
             57344,
@@ -244,11 +238,8 @@ fn bytes32(value: &Value) -> Hash {
     eth::bytes::<32>(value.as_str().unwrap()).unwrap()
 }
 /// The hash of the Ethereum block the fixture's evidence `name` is in.
-fn block(f: &Value, name: &str) -> String {
-    f["evm"][name]["block"]["hash"]
-        .as_str()
-        .unwrap()
-        .to_string()
+fn block(f: &Value, name: &str) -> Hash {
+    bytes32(&f["evm"][name]["block"]["hash"])
 }
 /// An action pushed with the proof of the fixture's evidence `name`.
 fn proved(chain: &Chain, action: Action, f: &Value, name: &str) -> TransactionTrace {
@@ -456,9 +447,9 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
     let checkpoint = &f["proofs"]["bootstrap"]["fact"]["fact"];
     let relay = said(&chain);
     let network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
-    assert_eq!(relay["network"]["genesis_root"], network.genesis_root);
+    assert_eq!(hex_of(&relay["network"]["genesis_root"]), eth::hex(network.genesis_root));
     assert_eq!(number(&relay["network"]["genesis_time"]), network.genesis_time);
-    assert_eq!(json!(network.root()), checkpoint["network"]);
+    assert_eq!(json!(eth::hex(network.root())), checkpoint["network"]);
     assert_eq!(
         (number(&relay["period"]), number(&relay["slot"])),
         (9000 / eth::PERIOD, 9000)
@@ -503,9 +494,9 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
         assert_eq!(actual.layout, expected.layout);
     }
     assert_eq!((held.period, held.slot), (9000 / eth::PERIOD, 9010));
-    assert_eq!(held.current, hex_of(&relay["current"]));
-    assert_eq!(held.next, Some(hex_of(&relay["next"])));
-    assert_eq!(held.root, hex_of(&relay["root"]));
+    assert_eq!(eth::hex(held.current), hex_of(&relay["current"]));
+    assert_eq!(held.next.map(eth::hex), Some(hex_of(&relay["next"])));
+    assert_eq!(eth::hex(held.root), hex_of(&relay["root"]));
     Ok(())
 }
 /// The time of the block being built (seconds since 1970): what an action
@@ -736,7 +727,7 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
             (alice, token, amount, amount - fee, fee, bounty, publisher),
             "{name}"
         );
-        assert_eq!(eth::hex(row.block), block(f, name));
+        assert_eq!(row.block, block(f, name));
         let row = coin_row(chain, token);
         assert_eq!(
             (row.reserve, row.liability, row.locked),
@@ -2509,28 +2500,28 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
     let on = |action: Action, name: &str| proved(&chain, action, &f, name);
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).register(block_2.clone(), fact(&f, "deposit")),
+            Wrapper::pack_from(publisher).register(block_2, fact(&f, "deposit")),
             "deposit",
         ),
         "Wrong vault event",
     );
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).register(block_1.clone(), fact(&f, "config")),
+            Wrapper::pack_from(publisher).register(block_1, fact(&f, "config")),
             "config",
         ),
         "Wrong vault event",
     );
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).register(block_2.clone(), fact(&f, "registered_coin")),
+            Wrapper::pack_from(publisher).register(block_2, fact(&f, "registered_coin")),
             "registered_coin",
         ),
         "Receipt does not belong to authenticated Ethereum block",
     );
     // (Without the proof the evidence is nobody's claim.)
     assert!(Wrapper::push_from(&chain, publisher)
-        .register(block_1.clone(), fact(&f, "registered_coin"))
+        .register(block_1, fact(&f, "registered_coin"))
         .trace
         .error
         .is_some());
@@ -2549,20 +2540,20 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
     // block; once.
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).deposit(block_1.clone(), fact(&f, "registered_coin")),
+            Wrapper::pack_from(publisher).deposit(block_1, fact(&f, "registered_coin")),
             "registered_coin",
         ),
         "Wrong vault event",
     );
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).deposit(block_1.clone(), fact(&f, "deposit_coin")),
+            Wrapper::pack_from(publisher).deposit(block_1, fact(&f, "deposit_coin")),
             "deposit_coin",
         ),
         "Receipt does not belong to authenticated Ethereum block",
     );
     assert!(Wrapper::push_from(&chain, publisher)
-        .deposit(block_2.clone(), fact(&f, "deposit_coin"))
+        .deposit(block_2, fact(&f, "deposit_coin"))
         .trace
         .error
         .is_some());
@@ -2664,7 +2655,7 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
     // right proof in the wrong block.)
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).complete(0, block_2.clone(), fact(&f, "deposit")),
+            Wrapper::pack_from(publisher).complete(0, block_2, fact(&f, "deposit")),
             "deposit",
         ),
         "Wrong vault event",

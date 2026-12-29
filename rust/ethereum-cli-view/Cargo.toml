@@ -13,3 +13,6 @@ psio = "*"
 psibase_client_plugin = "*"
 ethereum-client-api = { path = "../ethereum-client-api" }
 ratatui = "*"
+ethrelay-core = { path = "../ethrelay-core" }
+serde = "*"
+serde_json = "*"

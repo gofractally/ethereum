@@ -1874,7 +1874,7 @@ impl Root {
                     .collect(),
                 digest: d.batch.digest,
                 published: d.published,
-                call: d.call,
+                call: queries::hex(&d.call),
             }),
             _ => None,
         })
