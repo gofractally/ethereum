@@ -4,15 +4,20 @@ version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+# The native test harness exercises the same CID-locked source as PsiDE.
+[lib]
+path = "../../libraries/ethrelay-core/src/lib.rs"
+
 [features]
-bls = ["dep:blst"]
+bls = []
 [dependencies]
-blst = { version = "=0.3.17", optional = true, default-features = false, features = ["portable", "no-threads"] }
+blst = { version = "=0.3.17", default-features = false, features = ["portable", "no-threads"] }
+psio = "*"
 sha2 = "0.10"
 sha3 = "0.10"
 hex = "0.4"
 serde.workspace = true
-serde_json.workspace = true
 [[example]]
 name = "make_fixture"
 required-features = ["bls"]
@@ -30,3 +35,10 @@ required-features = ["bls"]
 [[test]]
 name = "gloas"
 required-features = ["bls"]
+
+[[test]]
+name = "proofs"
+required-features = ["bls"]
+
+[dev-dependencies]
+serde_json = "*"

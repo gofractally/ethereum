@@ -37,6 +37,7 @@
 //! line) for the user's own Ethereum wallet: nothing here sends it.
 
 pub mod model;
+mod proof_file;
 pub mod queries;
 
 use ethereum_client_api as api;
@@ -233,10 +234,9 @@ fn refusal(error: pcp::Error) -> Refusal {
 
 /// The steps of a proof, out of the file the user named: a view has no
 /// file system, so the client hands it the file's bytes.
-async fn steps(path: String) -> Result<String> {
+async fn steps(path: String) -> Result<Vec<api::ProofStep>> {
     let bytes = term::ask_client().file(path).await?;
-    String::from_utf8(bytes)
-        .map_err(|_| pcp::Error::new("that file is not text: a proof step is JSON"))
+    crate::proof_file::read(&bytes).map_err(pcp::Error::new)
 }
 
 /// Does what the model asks of the plugin, and tells the model what

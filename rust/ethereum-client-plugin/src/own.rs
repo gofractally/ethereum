@@ -39,7 +39,7 @@ use crate::evidence::{self, Said};
 use crate::evm::{self, Word};
 use crate::wallet::{self, Endpoint, Failure, List};
 use crate::{live, logic, queries};
-use ethrelay_core::{ExecutionFact, PERIOD};
+use ethrelay_core::{ExecutionFact, Hash, PERIOD};
 use psibase_client_plugin::host::{self, VaultKey, VaultSignItem};
 use psibase_client_plugin::table::{Batch, Table};
 use psibase_client_plugin::{self as pcp, kind, table, Error, Result};
@@ -89,8 +89,8 @@ pub const NOT_FINAL_WORDS: &str =
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct KeptMove {
     pub chain_id: u64,
-    /// The Ethereum transaction: 64 hex digits.
-    pub hash: String,
+    /// The Ethereum transaction digest.
+    pub hash: Hash,
     /// This wallet sent it.
     pub started: bool,
     /// The coin's token here, how much in its units, and the account it
@@ -108,9 +108,9 @@ pub struct KeptMove {
     /// Why there is nothing to bring over, where that is so.
     pub said: String,
 }
-table!(KeptMove as "OwnDeposit", persistent, (u64, String), |row| (
+table!(KeptMove as "OwnDeposit", persistent, (u64, Hash), |row| (
     row.chain_id,
-    row.hash.clone()
+    row.hash
 ));
 
 // ---------------------------------------------------------------------------
@@ -135,7 +135,7 @@ enum Base {
 /// A proof that is ready: the steps, in the order they are published.
 #[derive(Debug, Clone)]
 struct Plan {
-    steps: Vec<Value>,
+    steps: Vec<evidence::Step>,
     /// How the steps go into transactions.
     groups: Vec<Range<usize>>,
     /// How many blocks short of the deposit's the steps end (0: they end
@@ -238,19 +238,19 @@ fn tell() {
 }
 
 /// An Ethereum transaction's hash as a person gives it: 64 hex digits,
-/// with or without `0x`. Answers the digits in lower case.
-pub fn tx_hash(text: &str) -> Result<String> {
+/// with or without `0x`. The row and its key keep the 32 bytes.
+pub fn tx_hash(text: &str) -> Result<Hash> {
     let text = text.trim();
     let digits = text
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))
         .unwrap_or(text);
-    if digits.len() != 64 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if digits.len() != 64 {
         return Err(Error::new(
             "an Ethereum transaction's hash is 64 hex digits, with or without 0x",
         ));
     }
-    Ok(digits.to_ascii_lowercase())
+    ethrelay_core::bytes(digits).map_err(|_| Error::new("invalid transaction hash"))
 }
 
 /// HOW THE STEPS GO INTO TRANSACTIONS, in their order: each transaction
@@ -285,15 +285,14 @@ pub fn grouped(steps: &[(bool, usize)]) -> Vec<Range<usize>> {
 
 /// A step's part in [`grouped`]: whether it is a finality update, and the
 /// bytes of its proof (the witness, as it is published) and its claim.
-fn weighed(step: &Value) -> (bool, usize) {
-    let witness = &step["witness"];
+fn weighed(step: &evidence::Step) -> (bool, usize) {
     (
-        witness["kind"] == "Update",
-        serde_json::to_vec(witness).map_or(0, |bytes| bytes.len()) + 32,
+        matches!(&step.fact, ethrelay_core::Fact::Update(_)),
+        step.proof.len() + step.claim.len(),
     )
 }
 
-fn plan_of(steps: Vec<Value>, short: u64, base: Base) -> Plan {
+fn plan_of(steps: Vec<evidence::Step>, short: u64, base: Base) -> Plan {
     let weights: Vec<(bool, usize)> = steps.iter().map(weighed).collect();
     Plan {
         groups: grouped(&weights),
@@ -330,7 +329,7 @@ struct Asking {
 /// execution block that is then the newest the relay holds.
 #[derive(Clone)]
 struct Tip {
-    steps: Vec<Value>,
+    steps: Vec<evidence::Step>,
     block: ExecutionFact,
 }
 
@@ -452,8 +451,8 @@ impl Asking {
 }
 
 /// Reads the bridge's query service once, as `crate::read` reads.
-async fn asked_bridge(query: String) -> Result<String> {
-    Ok(crate::read_text(query).await?.0)
+async fn asked_bridge(query: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(crate::read_pql(query).await?.0)
 }
 
 /// ASKS THE BEACON NODES OF A NETWORK IN TURN until one answers `route`
@@ -540,7 +539,8 @@ impl Asking {
                     .map_err(Unmade::Other)?;
                 match asked.into_iter().next() {
                     Some(block) if block.is_object() => {
-                        evidence::header(&block, &hash).map_err(|why| {
+                        let expected = ethrelay_core::bytes(&hash).map_err(Unmade::Update)?;
+                        evidence::header(&block, &expected).map_err(|why| {
                             Unmade::Other(format!(
                                 "{} was asked for the Ethereum block the beacon node's finality builds on, and its answer cannot be used: {why}.",
                                 self.node.address
@@ -676,7 +676,7 @@ impl Asking {
                 .await
                 .map_err(|unmade| unmade.said(does_not_hold))?;
             now = now.after(&fact).map_err(not_taken)?;
-            steps.push(evidence::update_step(update)?);
+            steps.push(evidence::update_step(update, fact)?);
         }
         let signing = committee(signed)?;
         let (update, fact) = self
@@ -692,18 +692,18 @@ impl Asking {
                 // (Its finality is the newest's, or newer: the beacon node
                 // was asked for it after. It goes in the newest's place.)
                 if own.1.finalized_slot >= fact.finalized_slot && own.2.next.is_some() {
-                    steps.push(evidence::update_step(own.0)?);
+                    steps.push(evidence::update_step(own.0, own.1.clone())?);
                     return Ok(Tip {
                         steps,
                         block: own.1.execution,
                     });
                 }
                 if own.2.after(&fact).is_ok_and(|then| then.next.is_some()) {
-                    steps.push(evidence::update_step(own.0)?);
+                    steps.push(evidence::update_step(own.0, own.1)?);
                 }
             }
         }
-        steps.push(evidence::update_step(update)?);
+        steps.push(evidence::update_step(update, fact.clone())?);
         Ok(Tip {
             steps,
             block: fact.execution,
@@ -762,7 +762,7 @@ impl Asking {
 struct InBlock {
     number: u64,
     /// The block's hash as the node said it: 64 hex digits.
-    block: String,
+    block: ethrelay_core::Hash,
     /// The transaction's place in the block.
     place: usize,
     deposits: Vec<evidence::Deposit>,
@@ -783,7 +783,7 @@ impl Asking {
     /// deposit's block, each header held to the hash its child names, and
     /// then the deposit's receipt in that block's receipts, their trie's
     /// root held to the block's header.
-    async fn proof(&mut self, hash: &str, found: &InBlock) -> Found {
+    async fn proof(&mut self, hash: &Hash, found: &InBlock) -> Found {
         let shown = match &self.shown {
             Ok(shown) => shown.clone(),
             Err(why) => return Found::NotFinal(why.clone()),
@@ -808,10 +808,10 @@ impl Asking {
                 .min_by_key(|header| header.number)
                 .cloned()
         };
-        let mut steps: Vec<Value> = Vec::new();
+        let mut steps: Vec<evidence::Step> = Vec::new();
         let (top, parent, base) = match held(0) {
             Some(header) if !stale => (
-                (header.number, header.hash.clone()),
+                (header.number, ethrelay_core::bytes(&header.hash)),
                 None,
                 Base::Header(header.hash),
             ),
@@ -837,7 +837,7 @@ impl Asking {
                 let relay = self.relay.as_ref().expect("finality was made for a relay");
                 let base = Base::Finality {
                     slot: relay.slot,
-                    root: relay.root.clone(),
+                    root: evm::hex(&relay.root),
                     period: relay.period,
                 };
                 // (EACH FINALITY UPDATE MAY BE ONE MORE HEADER FOR THE RELAY:
@@ -850,9 +850,9 @@ impl Asking {
                 let lost = tip.steps.len().saturating_sub(free).saturating_sub(unseen);
                 steps.extend(tip.steps.iter().cloned());
                 match held(lost) {
-                    Some(header) => ((header.number, header.hash), None, base),
+                    Some(header) => ((header.number, ethrelay_core::bytes(&header.hash)), None, base),
                     None if tip.block.block_number >= found.number => (
-                        (tip.block.block_number, tip.block.block_hash.clone()),
+                        (tip.block.block_number, Ok(tip.block.block_hash)),
                         Some(tip.block.clone()),
                         base,
                     ),
@@ -887,13 +887,14 @@ impl Asking {
     /// wallet sent is held to what was sent: `pass`.)
     async fn walk(
         &self,
-        hash: &str,
+        hash: &Hash,
         found: &InBlock,
-        top: (u64, String),
+        top: (u64, Said<ethrelay_core::Hash>),
         known: Option<ExecutionFact>,
-        mut steps: Vec<Value>,
-    ) -> Said<(Vec<Value>, u64)> {
+        mut steps: Vec<evidence::Step>,
+    ) -> Said<(Vec<evidence::Step>, u64)> {
         let (top_number, top_hash) = top;
+        let top_hash = top_hash?;
         let lowest = found
             .number
             .max(top_number.saturating_sub(evidence::MAX_HEADERS));
@@ -912,22 +913,22 @@ impl Asking {
             _ => numbers.clone(),
         };
         let blocks = self.blocks(&asked).await?;
-        let mut at = known.clone();
-        let mut child = top_hash.clone();
+        let mut at = known;
+        let mut child = top_hash;
         let mut last: Option<&Value> = None;
         for (number, block) in asked.iter().zip(&blocks) {
             // The hash this block must have: the top's own, or the one
             // its child names as its parent.
             let wanted = match &at {
-                Some(above) if above.block_number == *number => above.block_hash.clone(),
-                Some(above) => above.parent_hash.clone(),
-                None => top_hash.clone(),
+                Some(above) if above.block_number == *number => above.block_hash,
+                Some(above) => above.parent_hash,
+                None => top_hash,
             };
             let (encoded, fact) = evidence::header(block, &wanted)?;
             if *number < top_number {
-                steps.push(evidence::header_step(&encoded, &child)?);
+                steps.push(evidence::header_step(encoded, fact.clone(), child)?);
             }
-            child = fact.block_hash.clone();
+            child = fact.block_hash;
             at = Some(fact);
             last = Some(block);
         }
@@ -938,7 +939,7 @@ impl Asking {
         let (Some(block), Some(header)) = (last, at) else {
             return Err("the deposit's block was not read".to_string());
         };
-        if !header.block_hash.eq_ignore_ascii_case(&found.block) {
+        if header.block_hash != found.block {
             return Err(format!(
                 "The transaction is not in block {} of the chain Ethereum made final: the Ethereum node named another block for it.",
                 found.number
@@ -950,8 +951,8 @@ impl Asking {
             .unwrap_or_default();
         let named = transactions
             .get(found.place)
-            .map(|named| named.trim_start_matches("0x").to_ascii_lowercase());
-        if named.as_deref() != Some(hash) {
+            .and_then(|named| ethrelay_core::bytes::<32>(named).ok());
+        if named.as_ref() != Some(hash) {
             return Err(format!(
                 "block {} does not have the transaction at the place the Ethereum node named",
                 found.number
@@ -1008,10 +1009,10 @@ impl Drop for Reading {
 }
 
 /// The deposit `hash` of the network, where it is on the list.
-fn find<'a>(s: &'a mut State, chain_id: u64, hash: &str) -> Option<&'a mut Move> {
+fn find<'a>(s: &'a mut State, chain_id: u64, hash: &Hash) -> Option<&'a mut Move> {
     s.moves
         .iter_mut()
-        .find(|m| m.kept.chain_id == chain_id && m.kept.hash == hash)
+        .find(|m| m.kept.chain_id == chain_id && m.kept.hash == *hash)
 }
 
 /// Whether a deposit is over: credited, or nothing to bring over.
@@ -1022,7 +1023,7 @@ fn over(state: u8) -> bool {
 /// Room for one more deposit on the network's list: the hash of the
 /// oldest that is over, which makes way, where the list is full. `Err`:
 /// every one of them is still on its way.
-fn room(s: &State, chain_id: u64) -> std::result::Result<Option<String>, ()> {
+fn room(s: &State, chain_id: u64) -> std::result::Result<Option<Hash>, ()> {
     let here: Vec<&Move> = s
         .moves
         .iter()
@@ -1034,7 +1035,7 @@ fn room(s: &State, chain_id: u64) -> std::result::Result<Option<String>, ()> {
             .iter()
             .rev()
             .find(|m| over(m.kept.state))
-            .map(|m| Some(m.kept.hash.clone()))
+            .map(|m| Some(m.kept.hash))
             .ok_or(()),
     }
 }
@@ -1047,7 +1048,7 @@ fn no_room() -> Error {
 
 /// Puts a row on the list (in memory at once, then on the device), the
 /// one that makes way taken off.
-async fn put(user: &str, row: KeptMove, makes_way: Option<String>) -> Result<()> {
+async fn put(user: &str, row: KeptMove, makes_way: Option<Hash>) -> Result<()> {
     let chain_id = row.chain_id;
     state(|s| {
         if let Some(gone) = &makes_way {
@@ -1109,7 +1110,7 @@ pub async fn add(hash: String) -> Result<()> {
             };
             let row = KeptMove {
                 chain_id,
-                hash: hash.clone(),
+                hash,
                 started: known.as_ref().is_some_and(|(kept, _)| kept.started),
                 added: known
                     .as_ref()
@@ -1158,7 +1159,7 @@ pub const NOT_THE_ONE_SENT: &str = "The Ethereum node's answer is not of the dep
 
 /// What a read learned of one deposit.
 struct Learned {
-    hash: String,
+    hash: Hash,
     state: u8,
     block: u64,
     /// The first deposit of the transaction: its coin's token, its units,
@@ -1182,11 +1183,11 @@ pub async fn read() -> Result<()> {
     }
     tell();
     let _reading = Reading;
-    let open: Vec<String> = state(|s| {
+    let open: Vec<Hash> = state(|s| {
         s.moves
             .iter()
             .filter(|m| m.kept.chain_id == chain_id && !over(m.kept.state) && !m.bringing)
-            .map(|m| m.kept.hash.clone())
+            .map(|m| m.kept.hash)
             .collect()
     });
     if open.is_empty() {
@@ -1289,7 +1290,7 @@ fn ready_words(plan: &Plan) -> String {
 /// ONE READ of the deposits `open`: what each was found to be, and what
 /// there is to say of the read as a whole. The inner `Err`: nothing could
 /// be read, in words.
-async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Learned>, String)>> {
+async fn pass(user: &str, chain_id: u64, open: &[Hash]) -> Result<Said<(Vec<Learned>, String)>> {
     let held = crate::coins_now().await?;
     wallet::still(user)?;
     // (`wallet::chain` has refused already where there is no bridge, and
@@ -1297,16 +1298,14 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     let Some((bridge, coins)) = held else {
         return Ok(Err("The bridge is not set up on this network.".to_string()));
     };
-    let Some(vault) = evm::address_bytes(&bridge.vault) else {
-        return Ok(Err("The bridge names no vault.".to_string()));
-    };
+    let vault = bridge.vault;
     // 1. Ethereum: each transaction's receipt, from the node picked.
     let mut requests = vec![evm::request(0, "eth_chainId", json!([]))];
     for (n, hash) in open.iter().enumerate() {
         requests.push(evm::request(
             n as u64 + 1,
             "eth_getTransactionReceipt",
-            json!([format!("0x{hash}")]),
+            json!([evm::data_text(hash)]),
         ));
     }
     let asked = wallet::ask(chain_id, &requests, |answers| {
@@ -1333,7 +1332,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     let mut in_block: Vec<(usize, InBlock)> = Vec::new();
     for (hash, receipt) in open.iter().zip(&receipts) {
         let nothing = |block: u64, said: String, none: bool| Learned {
-            hash: hash.clone(),
+            hash: *hash,
             state: move_state::NOTHING,
             block,
             first: None,
@@ -1344,7 +1343,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
         };
         if receipt.is_null() {
             learned.push(Learned {
-                hash: hash.clone(),
+                hash: *hash,
                 state: move_state::SENT,
                 block: 0,
                 first: None,
@@ -1361,7 +1360,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
         let read = (
             evm::quantity_small(&receipt["status"]),
             evm::quantity_small(&receipt["blockNumber"]),
-            evm::data(&receipt["blockHash"]).filter(|hash| hash.len() == 32),
+            evm::fixed_data::<32>(&receipt["blockHash"]),
             evm::quantity_small(&receipt["transactionIndex"]),
         );
         let (Some(status @ (0 | 1)), Some(number), Some(block), Some(place)) = read else {
@@ -1388,7 +1387,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
                 number,
                 format!(
                     "This transaction is no deposit into the bridge's vault (0x{}): there is nothing to bring over.",
-                    bridge.vault
+                    queries::hex(&bridge.vault)
                 ),
                 true,
             ));
@@ -1407,7 +1406,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
         };
         let account = psibase::AccountNumber::new(first.owner).to_string();
         learned.push(Learned {
-            hash: hash.clone(),
+            hash: *hash,
             state: move_state::IN_BLOCK,
             block: number,
             first: Some((token, first.units, account)),
@@ -1420,7 +1419,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             learned.len() - 1,
             InBlock {
                 number,
-                block: evm::hex(&block),
+                block,
                 place: place as usize,
                 deposits,
             },
@@ -1453,7 +1452,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     let mut credited: Vec<bool> = Vec::with_capacity(ids.len());
     let mut relay = None;
     for some in ids.chunks(queries::MAX_CREDITED) {
-        let answered = match asked_bridge(queries::proving_query(some)).await {
+        let answered = match asked_bridge(queries::proving_query(some).map_err(Error::new)?).await {
             Ok(text) => text,
             Err(error) => {
                 wallet::still(user)?;
@@ -1464,15 +1463,12 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             }
         };
         wallet::still(user)?;
-        match (
-            queries::credited_of(&answered),
-            queries::relay_of(&answered),
-        ) {
-            (Ok(said), Ok(held)) if said.len() == some.len() => {
+        match queries::proving_of(&answered) {
+            Ok((said, held)) if said.len() == some.len() => {
                 credited.extend(said);
                 relay = held;
             }
-            (Err(why), _) | (_, Err(why)) => return Ok(Err(format!("{why}."))),
+            Err(why) => return Ok(Err(format!("{why}."))),
             _ => return Ok(Err("the bridge's answer could not be read.".to_string())),
         }
     }
@@ -1484,9 +1480,12 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     let relay = match relay {
         None => None,
         Some(held) => {
-            let network: ethrelay_core::Network = match serde_json::from_str(&held.network) {
-                Ok(network) => network,
-                Err(_) => return Ok(Err("the relay's network could not be read.".to_string())),
+            let network = ethrelay_core::Network {
+                genesis_root: held.network.genesis_root,
+                genesis_time: held.network.genesis_time,
+                forks: held.network.forks.into_iter().map(|f| ethrelay_core::Fork {
+                    epoch: f.epoch, version: f.version, layout: f.layout,
+                }).collect(),
             };
             Some(evidence::Relay {
                 network,
@@ -1517,7 +1516,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     };
     // 4. Each deposit's proof.
     for (at, found) in in_block {
-        let hash = learned[at].hash.clone();
+        let hash = learned[at].hash;
         if found.deposits.iter().all(|deposit| is_credited(deposit.id)) {
             // THE BRIDGE HAS CREDITED EVERY DEPOSIT THE NODE NAMES FOR
             // THIS TRANSACTION. That they are this transaction's is the
@@ -1596,7 +1595,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
 
 /// A deposit that is being brought over: no longer so when this is
 /// dropped.
-struct Bringing(u64, String);
+struct Bringing(u64, Hash);
 
 impl Drop for Bringing {
     fn drop(&mut self) {
@@ -1633,14 +1632,14 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
         }
         let plan = m
             .plan
-            .clone()
+            .take()
             .ok_or("no proof is ready for it: read first")?;
         m.bringing = true;
         Ok(plan)
     })
     .map_err(Error::new)?;
     tell();
-    let _bringing = Bringing(chain_id, hash.clone());
+    let _bringing = Bringing(chain_id, hash);
     // What a failure leaves: no proof (it is made again by a read), and
     // why.
     let dropped = |why: &str| {
@@ -1683,14 +1682,18 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
     let Some(bridge) = held else {
         return Err(Error::new("the bridge is not set up on this network"));
     };
-    let vault = evm::address_bytes(&bridge.vault);
-    // Read whole before anything is sent.
-    let mut proofs = Vec::with_capacity(plan.steps.len());
+    // Recheck each receipt against the current vault before submitting any
+    // group. A cached proof never passes through a JSON representation.
+    let vault = bridge.vault;
     for step in &plan.steps {
-        proofs.push(logic::proof(step.clone(), vault.as_ref())?);
+        if let ethrelay_core::Fact::Receipt(log) = &step.fact {
+            ethbridge_core::deposit(log, &vault).map_err(Error::new)?;
+        }
     }
     let count = plan.groups.len();
-    let mut proofs = proofs.into_iter();
+    // The host takes ownership. Only steps shared with another pending
+    // transfer (a cached finality update) need a second owned buffer.
+    let mut proofs = plan.steps.into_iter().map(std::rc::Rc::unwrap_or_clone);
     let mut ids = Vec::with_capacity(count);
     let mut failure = None;
     for (n, group) in plan.groups.iter().enumerate() {
@@ -1840,8 +1843,7 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
     let Wanted { coin, bridge, .. } = &wanted;
     let of_coin = !coin.contract.is_empty();
     let sender = evm::address_bytes(&wanted.from).unwrap_or_default();
-    let vault =
-        evm::address_bytes(&bridge.vault).ok_or_else(|| Error::new("the bridge names no vault"))?;
+    let vault = bridge.vault;
     // THE CALLS A MOVE IN CAN BE MADE OF, each as the bridge's own words
     // say it (`logic`): for a coin, its allowance set to nothing, its
     // allowance, and the deposit; for ETH the deposit alone.
@@ -2150,7 +2152,7 @@ pub async fn send(from: String, token: u32, units: u64) -> Result<String> {
     }
     let count = raws.len();
     let node = quoted.endpoint.address.clone();
-    let deposit = evm::hex(&evm::hash_of(raws.last().expect("a deposit")));
+    let deposit = evm::hash_of(raws.last().expect("a deposit"));
     // SENT IN ORDER, each after the node took the one before. What the
     // node refuses, or gives no answer to, stops the rest.
     let mut outcome: std::result::Result<(), String> = Ok(());
@@ -2220,7 +2222,7 @@ pub async fn send(from: String, token: u32, units: u64) -> Result<String> {
     // unsaid because the device could not write it down.
     let row = KeptMove {
         chain_id,
-        hash: deposit.clone(),
+        hash: deposit,
         started: true,
         token,
         units,
@@ -2238,7 +2240,7 @@ pub async fn send(from: String, token: u32, units: u64) -> Result<String> {
     });
     tell();
     match outcome {
-        Ok(()) => Ok(deposit),
+        Ok(()) => Ok(evm::hex(&deposit)),
         Err(why) => Err(Error::new(format!(
             "{why}. It is kept among your deposits: a read will say if it is in a block."
         ))),
@@ -2271,7 +2273,7 @@ pub fn moves_shown(chain_id: u64, credited: &dyn Fn(u64) -> bool) -> Option<api:
                 let credited = m.credited_by(credited);
                 let plan = m.plan.as_ref().filter(|_| !credited);
                 api::OwnDeposit {
-                    hash: m.kept.hash.clone(),
+                    hash: evm::hex(&m.kept.hash),
                     started: m.kept.started,
                     token: m.kept.token,
                     units: m.kept.units,
@@ -2306,8 +2308,8 @@ mod tests {
     #[test]
     fn a_hash_is_64_hex_digits_with_or_without_0x() {
         let digits = "Ab".repeat(32);
-        assert_eq!(tx_hash(&digits).unwrap(), "ab".repeat(32));
-        assert_eq!(tx_hash(&format!(" 0x{digits} ")).unwrap(), "ab".repeat(32));
+        assert_eq!(tx_hash(&digits).unwrap(), [0xab;32]);
+        assert_eq!(tx_hash(&format!(" 0x{digits} ")).unwrap(), [0xab;32]);
         for bad in [
             "",
             "0x",

@@ -2,7 +2,7 @@
   "format": 1,
   "interfaces": {
     "ethrelay": {
-      "sha256": "3cb042e333b37c42c3c55e34c1c81f995fdf99c8deb4bd8f22e407b1600510de",
+      "sha256": "5c2596c444b89daa1520ec524618b9d22e3f4052c9a7ee71f0c84f6e3a4aefa6",
       "methods": [
         "assertLive",
         "backfill",
@@ -18,7 +18,7 @@
       ]
     },
     "http": {
-      "sha256": "cd1ecacc39fcc05c427144814de9494187b669e814014734a751d95f8cdd4b7e",
+      "sha256": "723d68f8dd72d9331cc75446bc291b287dba4cdcc8c61985cf28db2d9aae7a06",
       "methods": [
         "claimReply",
         "clearRedirect",
@@ -86,7 +86,7 @@
       ]
     },
     "signhash": {
-      "sha256": "8f7914352c1e5b46c878b7008385ffa25b5ab620cd90000beb06b440be660d56",
+      "sha256": "ef4138af8cc5991c6a6858cfc78c6df925ee4ac3e82d922b75b11935fda362c5",
       "methods": [
         "findRequest",
         "getKey",
@@ -147,37 +147,126 @@
       ]
     },
     "transact": {
-      "sha256": "c35085e6ee7d83fd679c0aa114600167b65e1fe4f83f2f93b755e7e1987a9747",
+      "sha256": "6bd0db7c03f7c0dd5220d5905b573d00117c7cc2eb6150e7a5b6fcef6e67e387",
       "methods": [
-        "addCallback",
-        "checkFirstAuth",
         "currentBlock",
-        "execTrx",
-        "finishBoot",
-        "getBillingService",
-        "getRunLimit",
-        "getTransaction",
-        "headBlock",
-        "isAuth",
-        "isTransaction",
-        "regEvIdx",
-        "removeCallback",
-        "runAs",
-        "setBillingService",
-        "setMaxBlockSize",
-        "setMaxCallDepth",
-        "setMaxHistoryEvents",
-        "setMaxServicesPerTransaction",
-        "setMaxUiEvents",
-        "setRunLimit",
-        "setSnapTime",
-        "setWork",
-        "signingHead",
-        "startBlock",
-        "startBoot",
-        "systemWrite"
+        "getTransaction"
       ]
     }
   },
-  "libraries": {}
+  "libraries": {},
+  "packages": {
+    "deps/ethrelay": {
+      "publisher": "ethrelay",
+      "handle": "bafybeifjq2e5o2brtzetiu3lxzwdaemxlqs2xlk4mgquq2ogd3uxyvfmku",
+      "revision": "3816c7eca917c054edfe7dd07757cb393f1e69eb",
+      "locations": [
+        "https://github.com/gofractally/eth-relay/tree/3816c7eca917c054edfe7dd07757cb393f1e69eb/deps/ethrelay"
+      ]
+    },
+    "deps/http": {
+      "publisher": "http",
+      "handle": "bafybeihgagwbnpuhu7hwm2u76q7jlhekfbsvuqbd2wreuflxn4vjton5jm",
+      "revision": "cd70bc1b53f18698d7d786fffcf5058c7f6a9f29",
+      "locations": [
+        "https://github.com/gofractally/psinet/tree/cd70bc1b53f18698d7d786fffcf5058c7f6a9f29/deps/http"
+      ]
+    },
+    "deps/ipfs": {
+      "publisher": "ipfs",
+      "handle": "bafybeicvj53e4a4amgft3jbsyrouwxycdia3c43de5vup2sv6aa33ial4m",
+      "revision": "438949b575db9472e9f579616d5fb5f7041c41ef",
+      "locations": [
+        "https://github.com/gofractally/ipfs/tree/438949b575db9472e9f579616d5fb5f7041c41ef/deps/ipfs"
+      ]
+    },
+    "deps/setcode": {
+      "publisher": "setcode",
+      "handle": "bafybeihkokvmclja2zbkvgfub5ztoql423edb5blq6lnyca2fugp7aoeem",
+      "revision": "cd70bc1b53f18698d7d786fffcf5058c7f6a9f29",
+      "locations": [
+        "https://github.com/gofractally/psinet/tree/cd70bc1b53f18698d7d786fffcf5058c7f6a9f29/deps/setcode"
+      ]
+    },
+    "deps/signhash": {
+      "publisher": "signhash",
+      "handle": "bafybeibm4jwcfy67rlzby2qkdw6jf6kcq25rfpycepm3ak62svteawrq7e",
+      "revision": "048d8aa033e22a01e1e87f37391587cdf3614e84",
+      "locations": [
+        "https://github.com/gofractally/signing/tree/048d8aa033e22a01e1e87f37391587cdf3614e84/deps/signhash"
+      ]
+    },
+    "deps/tokens": {
+      "publisher": "tokens",
+      "handle": "bafybeifcv76olbrzhk2vht4fj5ot6batlw7oqm6g4yydkaov6aezknc6ya",
+      "revision": "401e79922857133051b60d50185b1a0b97a85da0",
+      "locations": [
+        "https://github.com/gofractally/tokens/tree/401e79922857133051b60d50185b1a0b97a85da0/deps/tokens"
+      ]
+    },
+    "deps/transact": {
+      "publisher": "transact",
+      "handle": "bafybeigk5pry5jyakhb4twj2hnz35dflgsmreoeqrk5xk23bpcaxcy4qoe",
+      "revision": "cd70bc1b53f18698d7d786fffcf5058c7f6a9f29",
+      "locations": [
+        "https://github.com/gofractally/psinet/tree/cd70bc1b53f18698d7d786fffcf5058c7f6a9f29/deps/transact"
+      ]
+    },
+    "libraries/ethrelay": {
+      "publisher": "ethrelay",
+      "handle": "bafybeicldxlm7uvrccb2ppwaujhgo2vj4xql72z4t4rmhfu55ofcz2fhpm",
+      "revision": "3816c7eca917c054edfe7dd07757cb393f1e69eb",
+      "locations": [
+        "https://github.com/gofractally/eth-relay/tree/3816c7eca917c054edfe7dd07757cb393f1e69eb/libraries/ethrelay"
+      ]
+    },
+    "libraries/ethrelay-client-api": {
+      "publisher": "ethrelay",
+      "handle": "bafybeihh3g5ay77lzqbvmub3xuof2o5z6uiasgxtfuzx3pxg2f4lwkpoku",
+      "revision": "fb556d0d080da048a18e7acd00513614e4f5cc8c",
+      "locations": [
+        "https://github.com/gofractally/eth-relay/tree/fb556d0d080da048a18e7acd00513614e4f5cc8c/libraries/ethrelay-client-api"
+      ]
+    },
+    "libraries/ethrelay-core": {
+      "publisher": "ethrelay",
+      "handle": "bafybeidmzyusajquo243npijjk2fvq6g7uaqdj6pengwfikjsheuay6dc4",
+      "revision": "fb556d0d080da048a18e7acd00513614e4f5cc8c",
+      "locations": [
+        "https://github.com/gofractally/eth-relay/tree/fb556d0d080da048a18e7acd00513614e4f5cc8c/libraries/ethrelay-core"
+      ]
+    },
+    "libraries/signing": {
+      "publisher": "signhash",
+      "handle": "bafybeibdjqkxphuxxwbmucgmm2ojoela4myzemepto7ajnk2ugirsgqlxa",
+      "revision": "048d8aa033e22a01e1e87f37391587cdf3614e84",
+      "locations": [
+        "https://github.com/gofractally/signing/tree/048d8aa033e22a01e1e87f37391587cdf3614e84/libraries/signing"
+      ]
+    },
+    "libraries/signing-core": {
+      "publisher": "signhash",
+      "handle": "bafybeiasghu2m7hpaoqoliuhp6t46ybnngkxsows5ayxf33dsmxm7a43pa",
+      "revision": "048d8aa033e22a01e1e87f37391587cdf3614e84",
+      "locations": [
+        "https://github.com/gofractally/signing/tree/048d8aa033e22a01e1e87f37391587cdf3614e84/libraries/signing-core"
+      ]
+    },
+    "libraries/tokens-client-api": {
+      "publisher": "tokens",
+      "handle": "bafybeie2okc5sblolenb2mjbwvcqneukf3y6votfsiruyqiouojfybh3he",
+      "revision": "94c7ac4a1e122ab2df2e09907fc743b983d9b5de",
+      "locations": [
+        "https://github.com/gofractally/tokens/tree/94c7ac4a1e122ab2df2e09907fc743b983d9b5de/libraries/tokens-client-api"
+      ]
+    },
+    "libraries/tokens-service": {
+      "publisher": "tokens",
+      "handle": "bafybeidatzxbxshnhj7stghrqq7v34z2abj4umeyhbykzjazv3hpi6ndpu",
+      "revision": "401e79922857133051b60d50185b1a0b97a85da0",
+      "locations": [
+        "https://github.com/gofractally/tokens/tree/401e79922857133051b60d50185b1a0b97a85da0/libraries/tokens-service"
+      ]
+    }
+  }
 }

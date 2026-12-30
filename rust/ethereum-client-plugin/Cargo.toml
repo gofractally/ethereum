@@ -11,11 +11,11 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 ethereum-client-api = { path = "../ethereum-client-api" }
 ethbridge = { path = "../ethbridge" }
-ethrelay-core = { path = "../ethrelay-core" }
+ethrelay-core = { path = "../../libraries/ethrelay-core" }
 ethbridge-core = { path = "../ethbridge-core" }
-ethrelay-client-api = { path = "../ethrelay-client-api" }
+ethrelay-client-api = { path = "../../libraries/ethrelay-client-api" }
 secp256k1 = "*"
-local-tokens-client-api = { path = "../local-tokens-client-api" }
+tokens-client-api = { path = "../../libraries/tokens-client-api" }
 anyhow = "*"
 psibase = "*"
 psibase_client_plugin = "*"

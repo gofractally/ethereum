@@ -1,0 +1,25 @@
+[package]
+name = "ethbridge-core"
+description = "The bridge's rules that need no chain: amounts, the EIP-712 digest, calldata, signature ordering"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Native-only Cargo target. The service builds rust/ethbridge-core directly.
+[lib]
+path = "../ethbridge-core/src/lib.rs"
+
+[[test]]
+name = "rpc"
+path = "../ethbridge-core/tests/rpc.rs"
+
+[dependencies]
+ethrelay-core = { path = "../ethrelay-core" }
+secp256k1 = { version = "0.29", features = ["recovery", "lowmemory"] }
+sha3 = "0.10"
+
+[dev-dependencies]
+anyhow = "*"
+ethrelay-core = { path = "../ethrelay-core", features = ["bls"] }
+serde_json = "*"

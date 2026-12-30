@@ -5,22 +5,21 @@
 use crate::api::{self, coin_text, eth, EthCall, WEI_PER_UNIT};
 use crate::queries;
 use psibase_client_plugin::{Error, Result};
-use serde::Deserialize;
 
 // ---------------------------------------------------------------- addresses
 
 /// An Ethereum address a person typed: 40 hex digits, with or without
 /// `0x`. Answers the 40 digits in lower case.
 pub fn address(text: &str) -> Result<String> {
+    Ok(queries::hex(&address_bytes(text)?))
+}
+
+/// Read a UI address directly into the fixed-width contract field.
+pub fn address_bytes(text: &str) -> Result<[u8; 20]> {
     let text = text.trim();
-    let hex = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    if hex.len() != 40 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Error::new("an Ethereum address is 0x and 40 hex digits"));
-    }
-    Ok(hex.to_lowercase())
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    crate::evm::address_bytes(hex)
+        .ok_or_else(|| Error::new("an Ethereum address is 0x and 40 hex digits"))
 }
 
 // ---------------------------------------------------------------- Ethereum calls
@@ -54,13 +53,6 @@ fn padded(address: &[u8]) -> [u8; 32] {
     let mut word = [0; 32];
     word[32 - address.len().min(20)..].copy_from_slice(&address[..address.len().min(20)]);
     word
-}
-
-/// The 20 bytes of an address held as hex digits.
-fn address_of(hex: &str) -> Result<[u8; 20]> {
-    bytes_of(hex)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| Error::new("an Ethereum address is 0x and 40 hex digits"))
 }
 
 /// `units` of a coin in the coin's smallest part, as a call carries an
@@ -122,7 +114,7 @@ pub fn deposit_call(
         data.extend_from_slice(&account.to_be_bytes());
         return Ok(EthCall {
             chain_id: bridge.chain_id,
-            to: bridge.vault.clone(),
+            to: queries::hex(&bridge.vault),
             value_wei: (units as u128 * WEI_PER_UNIT).to_string(),
             data,
             text: format!(
@@ -140,7 +132,7 @@ pub fn deposit_call(
     data.extend_from_slice(&account.to_be_bytes());
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!(
@@ -167,7 +159,7 @@ pub fn approve_call(bridge: &queries::Bridge, coin: &api::Coin, units: u64) -> R
     let amount =
         smallest(units, coin).ok_or_else(|| Error::new("that is more than the coin can count"))?;
     let mut data = APPROVE_SELECTOR.to_vec();
-    data.extend_from_slice(&padded(&address_of(&bridge.vault)?));
+    data.extend_from_slice(&padded(&bridge.vault));
     data.extend_from_slice(&amount);
     Ok(EthCall {
         chain_id: bridge.chain_id,
@@ -176,7 +168,7 @@ pub fn approve_call(bridge: &queries::Bridge, coin: &api::Coin, units: u64) -> R
         data,
         text: format!(
             "Allow the vault (0x{}) to take {} from you: a call to the coin at 0x{}",
-            bridge.vault,
+            queries::hex(&bridge.vault),
             amount_words(units, coin),
             queries::hex(&coin.contract)
         ),
@@ -194,7 +186,7 @@ pub fn revoke_call(bridge: &queries::Bridge, coin: &api::Coin) -> Result<EthCall
         ));
     }
     let mut data = APPROVE_SELECTOR.to_vec();
-    data.extend_from_slice(&padded(&address_of(&bridge.vault)?));
+    data.extend_from_slice(&padded(&bridge.vault));
     data.extend_from_slice(&[0; 32]);
     Ok(EthCall {
         chain_id: bridge.chain_id,
@@ -203,7 +195,7 @@ pub fn revoke_call(bridge: &queries::Bridge, coin: &api::Coin) -> Result<EthCall
         data,
         text: format!(
             "Set what the vault (0x{}) may take of {} back to nothing: the coin at 0x{} may refuse a new amount otherwise",
-            bridge.vault,
+            queries::hex(&bridge.vault),
             coin.label,
             queries::hex(&coin.contract)
         ),
@@ -219,14 +211,13 @@ pub fn register_call(
     contract: &str,
 ) -> Result<EthCall> {
     open(bridge)?;
-    let contract = address(contract)?;
-    let bytes = address_of(&contract)?;
+    let bytes = address_bytes(contract)?;
     if bytes == [0; 20] {
         return Err(Error::new(
             "that is no contract: ETH is the bridge's already",
         ));
     }
-    if contract == bridge.vault {
+    if bytes == bridge.vault {
         return Err(Error::new("that is the vault itself, not a coin"));
     }
     if let Some(coin) = coins.iter().find(|coin| coin.contract == bytes) {
@@ -235,11 +226,12 @@ pub fn register_call(
             coin.label
         )));
     }
+    let contract = queries::hex(&bytes);
     let mut data = REGISTER_SELECTOR.to_vec();
     data.extend_from_slice(&padded(&bytes));
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!(
@@ -249,7 +241,7 @@ pub fn register_call(
 }
 
 /// `vault.execute(...)` for a batch that has two signatures: the call the
-/// bridge itself made of them (`call`, hex). `coins`: the bridge's coins
+/// bridge itself made of them (`call`, bytes). `coins`: the bridge's coins
 /// as they are held, by which the batch's payments are summed for the
 /// words, each with its own places.
 pub fn batch_call(
@@ -265,8 +257,7 @@ pub fn batch_call(
     if detail.call.is_empty() {
         return Err(Error::new("that batch does not have two signatures yet"));
     }
-    let data =
-        bytes_of(&detail.call).ok_or_else(|| Error::new("the batch's call could not be read"))?;
+    let data = detail.call.clone();
     let recipients = |count: usize| {
         if count == 1 {
             "recipient"
@@ -297,7 +288,7 @@ pub fn batch_call(
     }
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!("Execute batch {}: {}", batch.nonce, sums.join(", ")),
@@ -309,13 +300,14 @@ pub fn batch_call(
 /// coin for that address is sent on to it.
 pub fn claim_call(bridge: &queries::Bridge, coin: &api::Coin, recipient: &str) -> Result<EthCall> {
     open(bridge)?;
-    let recipient = address(recipient)?;
+    let recipient = address_bytes(recipient)?;
     let mut data = CLAIM_SELECTOR.to_vec();
     data.extend_from_slice(&padded(&coin.contract));
-    data.extend_from_slice(&padded(&address_of(&recipient)?));
+    data.extend_from_slice(&padded(&recipient));
+    let recipient = queries::hex(&recipient);
     Ok(EthCall {
         chain_id: bridge.chain_id,
-        to: bridge.vault.clone(),
+        to: queries::hex(&bridge.vault),
         value_wei: "0".to_string(),
         data,
         text: format!(
@@ -335,17 +327,6 @@ pub fn claimable(coin: &[u8; 20], recipient: &[u8; 20]) -> Vec<u8> {
     data
 }
 
-/// The bytes hex digits say; none: they are not whole bytes of hex.
-pub fn bytes_of(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 || !hex.is_ascii() {
-        return None;
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
-        .collect()
-}
-
 // ---------------------------------------------------------------- proofs
 
 /// The chain's verify service that checks Ethereum evidence: the relay's
@@ -354,17 +335,11 @@ pub fn bytes_of(hex: &str) -> Option<Vec<u8>> {
 /// the relay's plugin attaches a step's proof to the transaction this
 /// plugin opens (`ethrelay_client_api`'s `attach`, gofractally/psibase#2954).
 pub const VERIFY_SERVICE: &str = ethrelay_client_api::VALIDATOR;
-/// The most bytes of a step's text (a witness, a fact and what names them).
+/// The most bytes of one proof and its fact.
 pub const MAX_STEP: usize = 262_144;
-/// The most bytes of what `prove` is handed (what a terminal's client
-/// hands a view of a file, `term::MAX_FILE`).
-pub const MAX_STEPS_TEXT: usize = 512 * 1024;
-/// The most steps in what `prove` is handed: a finality update, the
-/// headers back to a receipt's block (a proof source walks at most 128),
-/// and the receipts.
-pub const MAX_STEPS: usize = 136;
 /// The most bytes of a fact, as the bridge's service takes it.
-pub const MAX_FACT: usize = 32_768;
+pub const MAX_FACT: usize = ethrelay_core::MAX_FACT;
+const _: () = assert!(MAX_FACT + ethrelay_core::MAX_WITNESS <= MAX_STEP);
 
 /// One proof step, ready to send: the bridge's action and the evidence
 /// its transaction carries.
@@ -374,194 +349,82 @@ pub struct Proof {
     pub method: &'static str,
     /// Its arguments, packed as the service takes them.
     pub args: Vec<u8>,
-    /// The fact, as the relay's JSON: what the action carries, and what
+    /// The typed relay fact: what the action carries, and what
     /// the relay's plugin is handed with the proof.
-    pub fact: String,
+    pub fact: ethrelay_core::Fact,
     /// The claim the relay's validator (`ethrelay+255`) checks: the fact's commitment, 32 bytes.
-    pub claim: Vec<u8>,
-    /// The proof for it: the witness, as JSON.
+    pub claim: ethrelay_core::Hash,
+    /// The proof for it: the binary PSSZ witness.
     pub proof: Vec<u8>,
     /// What was published, in words.
     pub text: String,
 }
 
-/// Reads what `prove` is handed into its steps, in order: one step, a
-/// list of steps, or a proof source's answer (`{"steps": [...]}`, whose
-/// other members are the source's own; one that says `"pending": true`
-/// has nothing to publish yet and says why in `message`). `vault`: the
-/// bridge's vault as the plugin holds it, by which a registration of a
-/// coin is told and held to be the vault's own (none: the bridge is not
-/// set up, and no registration is published).
-pub fn proofs(text: &str, vault: Option<&[u8; 20]>) -> Result<Vec<Proof>> {
-    if text.len() > MAX_STEPS_TEXT {
-        return Err(Error::new(format!(
-            "what is published at once is at most {MAX_STEPS_TEXT} bytes: this is {}",
-            text.len()
-        )));
-    }
-    let not_steps = |e: String| {
-        Error::new(format!(
-            "this is not a proof step (a fact and its witness, as JSON): {e}"
-        ))
-    };
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| not_steps(e.to_string()))?;
-    let steps = match value {
-        serde_json::Value::Array(steps) => steps,
-        serde_json::Value::Object(mut answer)
-            if answer.contains_key("steps") || answer.contains_key("pending") =>
-        {
-            if answer.get("pending").and_then(|p| p.as_bool()) == Some(true) {
-                let why = answer
-                    .get("message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("nothing to publish yet");
-                return Err(Error::new(format!(
-                    "the proof source says it is not ready: {}",
-                    why.chars().take(200).collect::<String>()
-                )));
-            }
-            match answer.remove("steps") {
-                Some(serde_json::Value::Array(steps)) => steps,
-                _ => return Err(not_steps("`steps` is a list".to_string())),
-            }
-        }
-        step => vec![step],
-    };
-    if steps.is_empty() {
-        return Err(Error::new("there is nothing to publish: the proof source gave no step (what it proves may be on the chain already)"));
-    }
-    if steps.len() > MAX_STEPS {
-        return Err(Error::new(format!(
-            "at most {MAX_STEPS} steps are published at once: these are {}",
-            steps.len()
-        )));
-    }
-    let count = steps.len();
-    steps
-        .into_iter()
-        .enumerate()
-        .map(|(n, step)| {
-            proof(step, vault).map_err(|e| {
-                if count == 1 {
-                    e
-                } else {
-                    Error::new(format!("step {} of {count}: {}", n + 1, e.text()))
-                }
-            })
-        })
-        .collect()
-}
-
-/// The topic of the vault's `Registered` event, as hex digits.
-fn registered_topic() -> String {
-    queries::hex(&ethrelay_core::keccak(
-        ethbridge_core::REGISTERED.as_bytes(),
-    ))
-}
-
-/// Whether what `prove` is handed MAY hold a coin's registration (the
-/// event's topic is somewhere in it): the vault is then needed to read
-/// it by, and is read where it is not held. (It may also be in a witness
-/// of something else: then the vault was read for nothing.)
-pub fn may_register(text: &str) -> bool {
-    text.to_ascii_lowercase().contains(&registered_topic())
-}
-
-/// Reads one step (`{"fact", "witness", "block"?, "batch"?, "child"?}`)
-/// into the action and the evidence. The fact is read and written back by
-/// the code the bridge's service reads it with (`ethrelay-core`), so the
-/// claim here is the claim the action will look for. Nothing of the
-/// witness is checked here beyond its kind and size: that is
-/// the relay's validator (`ethrelay+255`)'s work, on the chain.
-///
-/// A RECEIPT'S STEP that names no batch is a deposit, or THE VAULT'S
-/// REGISTRATION OF A COIN: the latter where the event it proves is
-/// `Registered` (by its topic). Such a step is published as the
-/// service's `register` ONLY WHERE THE EVENT IS THE VAULT'S OWN, read by
-/// the very rule the service reads it by (`ethbridge_core::registered`):
-/// the same event of any other contract is refused here, and nothing is
-/// sent for it.
-pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result<Proof> {
+/// Validate the complete typed submission before opening any transaction.
+pub fn proofs(steps: Vec<api::ProofStep>, vault: Option<&[u8; 20]>) -> Result<Vec<Proof>> {
     use ethrelay_core::Fact;
-    // The witness is carried, not read: only its kind is looked at (its
-    // content is the relay's validator (`ethrelay+255`)'s to read, and a typed copy of every
-    // witness's shape would be most of this module).
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Step {
-        fact: Fact,
-        witness: serde_json::Value,
-        block: Option<String>,
-        batch: Option<u64>,
-        child: Option<String>,
+    if steps.is_empty() || steps.len() > api::MAX_STEPS {
+        return Err(Error::new("invalid number of Ethereum proof steps"));
     }
-    let step: Step = serde_json::from_value(step).map_err(|e| {
-        Error::new(format!(
-            "this is not a proof step (a fact and its witness, as JSON): {e}"
-        ))
-    })?;
-    let kind =
-        match &step.fact {
-            Fact::Update(_) => "Update",
-            Fact::Header(_) => "Header",
-            Fact::Receipt(_) => "Receipt",
-            Fact::Bootstrap(_) | Fact::Account(_) => return Err(Error::new(
-                "this proof sets the bridge up: it is its operator's to publish, not a client's",
-            )),
-        };
-    if step.witness.get("kind").and_then(|k| k.as_str()) != Some(kind)
-        || step.witness.get("witness").is_none()
-    {
-        return Err(Error::new("the witness is not of the fact's kind"));
-    }
-    let proof = serde_json::to_vec(&step.witness).map_err(|e| Error::new(e.to_string()))?;
-    if proof.len() > ethrelay_core::MAX_WITNESS {
-        return Err(Error::new(format!(
-            "a witness is at most {} bytes: this one is {}",
-            ethrelay_core::MAX_WITNESS,
-            proof.len()
-        )));
-    }
-    let fact_json = serde_json::to_string(&step.fact).map_err(|e| Error::new(e.to_string()))?;
-    if fact_json.len() > MAX_FACT {
-        return Err(Error::new(format!(
-            "a fact is at most {MAX_FACT} bytes: this one is {}",
-            fact_json.len()
-        )));
-    }
-    if proof.len() + fact_json.len() > MAX_STEP {
-        return Err(Error::new(format!(
-            "a proof step is at most {MAX_STEP} bytes"
-        )));
-    }
-    let claim = step.fact.commitment().to_vec();
-    // (The action's arguments take the text; the relay's plugin is handed the same.)
-    let fact = fact_json.clone();
-    let hash = |text: &str, what: &str| -> Result<String> {
-        let hex = text.strip_prefix("0x").unwrap_or(text);
-        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Error::new(format!(
-                "{what} is an Ethereum block's hash: 64 hex digits"
-            )));
+    let mut remaining = api::MAX_PROOF_BYTES;
+    steps.into_iter().enumerate().map(|(index, step)| {
+        if matches!(&step.fact, Fact::Bootstrap(_) | Fact::Account(_)) {
+            return Err(Error::new("only the operator can publish setup proofs"));
         }
-        Ok(hex.to_ascii_lowercase())
-    };
+        if !ethrelay_core::wire::matches_fact(&step.fact, &step.proof).map_err(Error::new)? {
+            return Err(Error::new("the witness is not of the fact's kind"));
+        }
+        let proof = packed_step(step.fact, step.proof, step.block, step.batch, step.child, vault)
+            .map_err(|e| Error::new(format!("step {}: {}", index + 1, e.text())))?;
+        remaining = remaining.checked_sub(proof.proof.len() + proof.args.len())
+            .ok_or_else(|| Error::new("Ethereum proof submission exceeds the size limit"))?;
+        Ok(proof)
+    }).collect()
+}
+
+fn registered_topic() -> ethrelay_core::Hash {
+    ethrelay_core::keccak(ethbridge_core::REGISTERED.as_bytes())
+}
+
+/// A registration is identified by the typed topic, never by scanning a file or witness.
+pub fn may_register(steps: &[api::ProofStep]) -> bool {
+    let topic = registered_topic();
+    steps.iter().any(|s| s.batch.is_none() && matches!(&s.fact,
+        ethrelay_core::Fact::Receipt(log) if log.topics.first() == Some(&topic)))
+}
+
+/// The internal path receives bytes once. The relay claim binds exactly the
+/// structured fact carried in the bridge action. Only file imports use JSON.
+pub(crate) fn packed_step(
+    fact: ethrelay_core::Fact,
+    proof: Vec<u8>,
+    block: Option<ethrelay_core::Hash>,
+    batch: Option<u64>,
+    child: Option<ethrelay_core::Hash>,
+    vault: Option<&[u8; 20]>,
+) -> Result<Proof> {
+    use ethrelay_core::Fact;
+    if proof.len() > ethrelay_core::MAX_WITNESS {
+        return Err(Error::new("Ethereum witness size limit"));
+    }
+    // checked_commitment enforces MAX_FACT while packing. Together these
+    // two limits also bound MAX_STEP, without serializing the fact twice.
+    let claim = fact.checked_commitment().map_err(Error::new)?;
     let carried = format!(
         "a proof of {} bytes, checked by {VERIFY_SERVICE}",
         proof.len()
     );
-    let (method, args, text) = match &step.fact {
+    let (method, args, text) = match &fact {
         Fact::Update(update) => {
-            if step.block.is_some() || step.batch.is_some() || step.child.is_some() {
+            if block.is_some() || batch.is_some() || child.is_some() {
                 return Err(Error::new(
                     "a finality update names no block, batch or child",
                 ));
             }
-            // The service's `relay(fact_json: String, child: Option<String>)`.
+            // The service's `relay(fact: Fact, child: Option<Hash>)`.
             (
                 "relay",
-                psio::to_pssz(&(fact_json, None::<String>)),
+                psio::to_pssz(&(&fact, None::<ethrelay_core::Hash>)),
                 format!(
                     "Ethereum finality published: slot {} ({carried})",
                     update.finalized_slot
@@ -569,17 +432,12 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
             )
         }
         Fact::Header(header) => {
-            if step.block.is_some() || step.batch.is_some() {
+            if block.is_some() || batch.is_some() {
                 return Err(Error::new("a block header names no block or batch"));
             }
-            let child = step
-                .child
-                .as_deref()
-                .map(|child| hash(child, "the child"))
-                .transpose()?;
             (
                 "relay",
-                psio::to_pssz(&(fact_json, child)),
+                psio::to_pssz(&(&fact, child)),
                 format!(
                     "Ethereum block {} published ({carried})",
                     header.block_number
@@ -587,56 +445,46 @@ pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result
             )
         }
         _ => {
-            if step.child.is_some() {
+            if child.is_some() {
                 return Err(Error::new("a receipt names no child"));
             }
-            let block = hash(
-                step.block.as_deref().ok_or_else(|| {
-                    Error::new("a receipt's proof names the Ethereum block it is in")
-                })?,
-                "the block",
-            )?;
-            let registered = match &step.fact {
-                Fact::Receipt(fact) => fact.topics.first().is_some_and(|topic| {
-                    topic
-                        .strip_prefix("0x")
-                        .unwrap_or(topic)
-                        .eq_ignore_ascii_case(&registered_topic())
-                }),
-                _ => false,
-            };
-            match (step.batch, &step.fact) {
-                // The service's `complete(batch: u64, block: String, fact_json: String)`.
+            let block = block.ok_or_else(|| {
+                Error::new("a receipt's proof names the Ethereum block it is in")
+            })?;
+            let registered = matches!(&fact, Fact::Receipt(log)
+                if log.topics.first() == Some(&registered_topic()));
+            match (batch, &fact) {
+                // The service's `complete(batch: u64, block: Hash, fact: Fact)`.
                 (Some(batch), _) => (
                     "complete",
-                    psio::to_pssz(&(batch, block, fact_json)),
+                    psio::to_pssz(&(batch, block, &fact)),
                     format!("Batch {batch}'s execution on Ethereum published ({carried})"),
                 ),
-                // The service's `register(block: String, fact_json: String)`.
-                (None, Fact::Receipt(fact)) if registered => {
+                // The service's `register(block: Hash, fact: Fact)`.
+                (None, Fact::Receipt(log)) if registered => {
                     let vault = vault.ok_or_else(|| {
                         Error::new(
                             "a coin's registration is the vault's to say, and the bridge is not set up here",
                         )
                     })?;
-                    let coin = ethbridge_core::registered(fact, vault).map_err(|why| {
+                    let coin = ethbridge_core::registered(log, vault).map_err(|why| {
                         Error::new(format!(
                             "this is not the vault's registration of a coin ({why}): nothing was published"
                         ))
                     })?;
                     (
                         "register",
-                        psio::to_pssz(&(block, fact_json)),
+                        psio::to_pssz(&(block, &fact)),
                         format!(
                             "The vault's registration of the coin at 0x{} published ({carried})",
                             queries::hex(&coin.coin)
                         ),
                     )
                 }
-                // The service's `deposit(block: String, fact_json: String)`.
+                // The service's `deposit(block: Hash, fact: Fact)`.
                 (None, _) => (
                     "deposit",
-                    psio::to_pssz(&(block, fact_json)),
+                    psio::to_pssz(&(block, &fact)),
                     format!("Deposit proof published ({carried})"),
                 ),
             }
@@ -677,13 +525,13 @@ mod tests {
     fn bridge() -> queries::Bridge {
         queries::Bridge {
             chain_id: 1337,
-            vault: "ab".repeat(20),
+            vault: [0xab; 20],
             paused: false,
             fee_bps: 10,
             publisher_bps: 5000,
             withdrawal_fee: 1000,
             batch_size: 1,
-            treasury: "treasury".to_string(),
+            treasury: psibase::account!("treasury"),
             signers: vec![],
             batch: None,
         }
@@ -954,7 +802,7 @@ mod tests {
         let coins = [ether(), tether()];
         let pays = |token: u32, units: u64| queries::Payment {
             token,
-            receiver: "cd".repeat(20),
+            receiver: [0xcd; 20],
             units,
         };
         let batch = queries::Batch {
@@ -963,15 +811,15 @@ mod tests {
             gathered: 0b011,
             made: 1_700_000_000,
             settled: 0,
-            block: String::new(),
-            digest: "11".repeat(32),
+            block: [0; 32],
+            digest: [0x11; 32],
             payments: vec![pays(7, 300_000), pays(7, 500_000)],
-            signatures: vec!["51".repeat(65), "52".repeat(65)],
+            signatures: vec![[0x51; 65], [0x52; 65]],
         };
         let detail = queries::BatchDetail {
             batch: batch.clone(),
             published: vec![true, true, false],
-            call: "00ff10".to_string(),
+            call: vec![0, 0xff, 0x10],
         };
         let call = batch_call(&bridge(), &coins, &batch, &detail).unwrap();
         assert_eq!(
@@ -1008,7 +856,7 @@ mod tests {
         );
         // Not two signatures yet, and settled already: refused.
         let unsigned = queries::BatchDetail {
-            call: String::new(),
+            call: Vec::new(),
             ..detail.clone()
         };
         assert!(batch_call(&bridge(), &coins, &batch, &unsigned).is_err());

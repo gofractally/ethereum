@@ -1109,6 +1109,19 @@ pub mod live {
     pub const MAX_IDS: usize = 32;
 }
 
+/// A proof for the bridge. A CLI file is converted here at the reader,
+/// with the validator's typed binary witness carried in `proof`.
+#[derive(Clone, Debug, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ProofStep {
+    pub fact: ethrelay_core::Fact,
+    pub proof: Vec<u8>,
+    pub block: Option<[u8; 32]>,
+    pub batch: Option<u64>,
+    pub child: Option<[u8; 32]>,
+}
+pub const MAX_STEPS: usize = 136;
+pub const MAX_PROOF_BYTES: usize = 512 * 1024;
+
 interface! {
     pub trait Api = "eth" {
         /// Sent once by the host when the plugin starts.
@@ -1153,9 +1166,8 @@ interface! {
         /// transaction's id.
         fn gather(batch: u64, signer: u8) -> String;
 
-        /// Publishes proof steps: `steps` is one step, a list of steps or
-        /// a proof source's answer, as JSON (a fact and its witness
-        /// each). Each step is one transaction of the bridge's own action
+        /// Publishes typed facts and binary PSSZ witnesses.
+        /// Each step is one transaction of the bridge's own action
         /// with its evidence, sent after the one before was applied: an
         /// Ethereum finality update or a block header (`relay`), a
         /// deposit of any coin (`deposit`), a batch's execution
@@ -1165,7 +1177,7 @@ interface! {
         /// the vault the plugin holds; the same event of any other
         /// contract is refused here, before anything is sent). Answers
         /// the transactions' ids, in order.
-        fn prove(steps: String) -> Vec<String>;
+        fn prove(steps: Vec<ProofStep>) -> Vec<String>;
 
         /// The deposit of `amount` units of the coin `token` into the
         /// vault for the signed-in account, as a call for the user's

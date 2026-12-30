@@ -39,7 +39,7 @@
 //! never removed, so a deposit is credited once however old it is.
 use ethbridge_core as bridge;
 use ethrelay_core as eth;
-use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+use tokens_service::{self as tokens, Address, Wrapper as Tokens};
 use psibase::*;
 
 pub use bridge::ETH;
@@ -351,9 +351,8 @@ pub mod tables {
         pub index: u8,
         pub key: u32,
         pub provider: AccountNumber,
-        /// The key, compressed, in hex: the signing app's own form (empty
-        /// until `init`).
-        pub public: String,
+        /// Compressed signing key. All zeros until initialization.
+        pub public: [u8; 33],
         /// Its Ethereum address (all zeros until `init`).
         pub address: EthAddress,
     }
@@ -480,10 +479,10 @@ pub mod tables {
         pub payments_hash: Hash,
         pub digest: Hash,
         /// The signing app's request of each of the three signers.
-        pub signing_requests: Vec<u64>,
+        pub signing_requests: [u64; 3],
         /// Each signer's signature as the vault reads it (65 bytes), or
         /// nothing while it is not gathered.
-        pub signatures: Vec<Vec<u8>>,
+        pub signatures: [Option<[u8; 65]>; 3],
         pub status: u8,
         /// The Ethereum block its execution was proven in (zeros before).
         pub block: Hash,
@@ -700,38 +699,33 @@ fn say_request(r: &Request) {
 }
 /// The two signatures a batch's call is made with, in the order the vault
 /// asks for (by signer address), once two are gathered; none before.
-pub fn call_signatures(b: &Batch, signers: &[EthAddress; 3]) -> Vec<[u8; 65]> {
-    let mut ready: Vec<(EthAddress, [u8; 65])> = b
-        .signatures
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| Some((signers[i], <[u8; 65]>::try_from(s.as_slice()).ok()?)))
-        .collect();
-    if ready.len() < 2 {
-        return vec![];
+pub fn call_signatures(slots: [Option<&[u8; 65]>; 3], signers: &[EthAddress; 3]) -> Vec<[u8; 65]> {
+    // Sort indexes, keeping the signature bytes in the original row until selected.
+    let mut order = [0usize, 1, 2];
+    order.sort_unstable_by_key(|&i| signers[i]);
+    let mut ready = order.into_iter().filter_map(|i| slots[i]);
+    match (ready.next(), ready.next()) {
+        (Some(a), Some(b)) => vec![*a, *b],
+        _ => vec![],
     }
-    ready.sort_by(|a, b| a.0.cmp(&b.0));
-    ready[..2].iter().map(|s| s.1).collect()
 }
-/// The data of the call that executes a batch on the vault, once two
-/// signatures are gathered; nothing before. (Reads each payment's coin: at
-/// most 32 rows.)
-pub fn call_of(b: &Batch) -> Vec<u8> {
-    let signatures = call_signatures(b, &signers());
+/// Build the call from the same signed pair chosen for the public batch.
+/// Contract addresses are needed only for a ready call.
+pub fn call_of(b: psio::PsszView<'_, Batch>, signatures: &[[u8; 65]]) -> Vec<u8> {
     if signatures.len() < 2 {
         return vec![];
     }
     let payments: Vec<_> = b
-        .payments
+        .payments()
         .iter()
         .map(|p| bridge::Payment {
-            request: p.request,
-            coin: coin(p.token).contract,
-            receiver: p.receiver,
-            units: p.units,
+            request: p.request().get(),
+            coin: coin(p.token().get()).contract,
+            receiver: p.receiver().bytes().try_into().unwrap(),
+            units: p.units().get(),
         })
         .collect();
-    must(bridge::calldata(b.nonce, &payments, &signatures))
+    must(bridge::calldata(b.nonce().get(), &payments, signatures))
 }
 /// The Ethereum addresses of the three signers.
 pub fn signers() -> [EthAddress; 3] {
@@ -752,7 +746,7 @@ fn say_batch(b: &Batch) {
             .signatures
             .iter()
             .enumerate()
-            .filter(|(_, s)| !s.is_empty())
+            .filter(|(_, s)| s.is_some())
             .fold(0, |bits, (i, _)| bits | 1 << i),
         made: b.made,
         settled: b.settled,
@@ -768,7 +762,10 @@ fn say_batch(b: &Batch) {
                 })
                 .collect(),
         ),
-        signatures: psio::pssz::BoundedList(call_signatures(b, &signers())),
+        signatures: psio::pssz::BoundedList(call_signatures(
+            b.signatures.each_ref().map(Option::as_ref),
+            &signers(),
+        )),
     }
     .emit_public();
 }
@@ -799,7 +796,7 @@ fn credit(token: u32, owner: AccountNumber, n: u64, memo: &str) {
 }
 /// A log this transaction carries the validator's claim of (it was proven
 /// to be in a receipt of the root the fact names).
-fn claimed(fact: &str) -> eth::ReceiptFact {
+fn claimed(fact: &eth::Fact) -> &eth::ReceiptFact {
     let eth::Fact::Receipt(f) = ethrelay::evidence(fact) else {
         panic!("Receipt evidence required")
     };
@@ -807,18 +804,17 @@ fn claimed(fact: &str) -> eth::ReceiptFact {
 }
 /// That root is the receipts root of `block`, a block the live relay holds
 /// as final.
-fn anchored(block: &str, f: &eth::ReceiptFact) -> Hash {
-    let h = ethrelay::Wrapper::call().check(block.into());
+fn anchored(block: Hash, f: &eth::ReceiptFact) {
+    let h = ethrelay::Wrapper::call().check(block);
     assert_eq!(
         h.receipts_root, f.receipts_root,
         "Receipt does not belong to authenticated Ethereum block"
     );
-    must(eth::bytes::<32>(block))
 }
-fn receipt(block: &str, fact: &str) -> (eth::ReceiptFact, Hash) {
+fn receipt(block: Hash, fact: &eth::Fact) -> &eth::ReceiptFact {
     let f = claimed(fact);
-    let block = anchored(block, &f);
-    (f, block)
+    anchored(block, f);
+    f
 }
 /// Whether the vault's deposit `id` was credited.
 pub fn is_credited(id: u64) -> bool {
@@ -871,7 +867,10 @@ prune!(prune_requests, RequestTable, get_index_by_finished);
 prune!(prune_batches, BatchTable, get_index_by_settled);
 
 // Runtime hash generated reproducibly from the pinned Solidity compiler.
-pub const VAULT_CODE_HASH: &str = "c7afc1dcd9f040face37b87a495ef881d0012157cd681fcd0db430f6461769c6\n";
+pub const VAULT_CODE_HASH: Hash = [
+    0xc7, 0xaf, 0xc1, 0xdc, 0xd9, 0xf0, 0x40, 0xfa, 0xce, 0x37, 0xb8, 0x7a, 0x49, 0x5e, 0xf8, 0x81,
+    0xd0, 0x01, 0x21, 0x57, 0xcd, 0x68, 0x1f, 0xcd, 0x0d, 0xb4, 0x30, 0xf6, 0x46, 0x17, 0x69, 0xc6,
+];
 #[psibase::service(name = "eth", tables = "tables", ui_events = "crate::ui::BridgeUi")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -906,7 +905,7 @@ pub mod service {
                         index: i as u8,
                         key,
                         provider,
-                        public: String::new(),
+                        public: [0; 33],
                         address: [0; 20],
                     })
                     .unwrap();
@@ -925,9 +924,9 @@ pub mod service {
         chain_id: u64,
         deployment: Hash,
         vault: EthAddress,
-        block: String,
-        account_fact: String,
-        configured_fact: String,
+        block: Hash,
+        account_fact: eth::Fact,
+        configured_fact: eth::Fact,
         treasury: AccountNumber,
         batch_size: u32,
         withdrawal_fee: u64,
@@ -947,22 +946,18 @@ pub mod service {
         );
         assert_ne!(deployment, [0; 32], "ETH deployment identity required");
         assert_ne!(vault, [0; 20], "Zero Ethereum recipient");
-        let h = ethrelay::Wrapper::call().check(block.clone());
+        let h = ethrelay::Wrapper::call().check(block);
         let eth::Fact::Account(a) = ethrelay::evidence(&account_fact) else {
             panic!("Vault account evidence required")
         };
         assert_eq!(
             (a.state_root, a.address),
-            (h.state_root, eth::hex(vault)),
+            (h.state_root, vault),
             "Vault account anchor mismatch"
         );
-        assert_eq!(
-            a.code_hash,
-            VAULT_CODE_HASH.trim(),
-            "Unreviewed ETH vault runtime"
-        );
-        let (f, _) = receipt(&block, &configured_fact);
-        let (identity, chain, addresses) = must(bridge::configured(&f, &vault));
+        assert_eq!(a.code_hash, VAULT_CODE_HASH, "Unreviewed ETH vault runtime");
+        let f = receipt(block, &configured_fact);
+        let (identity, chain, addresses) = must(bridge::configured(f, &vault));
         assert_eq!(
             (identity, chain),
             (deployment, chain_id),
@@ -979,7 +974,7 @@ pub mod service {
                 (Wrapper::SERVICE, custody.provider),
                 "ETH signing key owner/provider mismatch"
             );
-            custody.public = must(signing_core::child_public(&key.public_root, &[0, 0]));
+            custody.public = must(signing_core::child_public_bytes(&key.public_root, &[0, 0]));
             custody.address = must(bridge::public_address(&custody.public));
             assert_eq!(
                 custody.address, addresses[i as usize],
@@ -1006,7 +1001,7 @@ pub mod service {
             chain_id,
             deployment,
             vault,
-            code_hash: must(eth::bytes::<32>(&a.code_hash)),
+            code_hash: a.code_hash,
             treasury,
             fee_bps: 10,
             publisher_bps: 5000,
@@ -1039,10 +1034,10 @@ pub mod service {
     /// account names it, once, with the token service's `setName`), and
     /// answers the token's number.
     #[action]
-    fn register(block: String, fact_json: String) -> u32 {
+    fn register(block: Hash, fact: eth::Fact) -> u32 {
         let c = live();
-        let (f, _) = receipt(&block, &fact_json);
-        let r = must(bridge::registered(&f, &c.vault));
+        let f = receipt(block, &fact);
+        let r = must(bridge::registered(f, &c.vault));
         assert!(
             coin_of(&r.coin).is_none(),
             "ETH bridge coin already registered"
@@ -1076,16 +1071,16 @@ pub mod service {
     /// the coin's token; all but the fee are then held for the account the
     /// deposit names, and the fee is the treasury's and the publisher's.
     #[action]
-    fn deposit(block: String, fact_json: String) {
+    fn deposit(block: Hash, fact: eth::Fact) {
         let c = config();
         assert!(!c.paused, "ETH bridge paused");
         // (Asked before the relay is: a deposit that was credited is
         // refused in these words whatever else is the matter.)
-        let f = claimed(&fact_json);
-        let d = must(bridge::deposit(&f, &c.vault));
+        let f = claimed(&fact);
+        let d = must(bridge::deposit(f, &c.vault));
         assert!(!is_credited(d.id), "ETH deposit already credited");
         let _ = ethrelay::Wrapper::call().assertLive();
-        let block = anchored(&block, &f);
+        anchored(block, f);
         let mut coins = Coins(vec![]);
         let token = coin_of(&d.coin)
             .expect("ETH bridge coin not registered: prove its registration first")
@@ -1205,7 +1200,7 @@ pub mod service {
         let mut c = live();
         assert!(c.active.is_none(), "Prior ETH batch must finalize first");
         // (At most `batch_size` rows, which is at most 32.)
-        let requests: Vec<_> = RequestTable::read()
+        let mut requests: Vec<_> = RequestTable::read()
             .get_index_by_status()
             .range((status::QUEUED, 0)..=(status::QUEUED, u64::MAX))
             .take(c.batch_size as usize)
@@ -1230,27 +1225,22 @@ pub mod service {
             .collect();
         let nonce = c.next_batch;
         assert!(nonce < u64::MAX, "ETH batch nonce exhausted");
-        let digest = must(bridge::digest(
+        let (digest, payments_hash) = must(bridge::digest_with_payments_hash(
             c.chain_id,
             &c.vault,
             &c.deployment,
             nonce,
             &payments,
         ));
-        let mut signing_requests = vec![];
-        for i in 0..3u8 {
+        let signing_requests = [0u8, 1, 2].map(|i| {
             let key = CustodyTable::read().get_index_pk().get(&i).unwrap();
-            signing_requests.push(signing::Wrapper::call().requestHash(
-                key.key,
-                vec![0, 0],
-                eth::hex(digest),
-            ));
-        }
-        for mut r in requests.clone() {
+            signing::Wrapper::call().requestHash(key.key, vec![0, 0], digest)
+        });
+        for r in &mut requests {
             r.status = status::IN_BATCH;
             r.batch = Some(nonce);
-            RequestTable::read_write().put(&r).unwrap();
-            say_request(&r);
+            RequestTable::read_write().put(r).unwrap();
+            say_request(r);
         }
         let batch = Batch {
             nonce,
@@ -1263,10 +1253,10 @@ pub mod service {
                     units: r.amount,
                 })
                 .collect(),
-            payments_hash: must(bridge::payments_hash(&payments)),
+            payments_hash,
             digest,
             signing_requests,
-            signatures: vec![vec![]; 3],
+            signatures: [None; 3],
             status: batch_status::OUTSTANDING,
             block: [0; 32],
             made: time,
@@ -1297,13 +1287,18 @@ pub mod service {
         assert!(
             r.complete
                 && r.key == key.key
-                && r.path == vec![0, 0]
+                && r.path == [0, 0]
                 && r.public_key == key.public
-                && r.hash == eth::hex(b.digest),
+                && r.hash == b.digest,
             "ETH signature request binding"
         );
+        let signature = r
+            .signature
+            .as_slice()
+            .try_into()
+            .expect("ETH compact signature");
         b.signatures[signer as usize] =
-            must(bridge::recoverable(&key.public, &b.digest, &r.signature)).to_vec();
+            Some(must(bridge::recoverable(&key.public, &b.digest, signature)));
         BatchTable::read_write().put(&b).unwrap();
         // (No coin's count changed: no coin is said.)
         say_batch(&b);
@@ -1315,7 +1310,7 @@ pub mod service {
     /// receiver to collect there (`claimFor`), which the bridge has no
     /// further part in.
     #[action]
-    fn complete(batch: u64, block: String, fact_json: String) {
+    fn complete(batch: u64, block: Hash, fact: eth::Fact) {
         let mut c = live();
         let mut b = BatchTable::read()
             .get_index_pk()
@@ -1327,8 +1322,8 @@ pub mod service {
             "ETH batch already completed"
         );
         assert_eq!(c.active, Some(batch), "ETH batch nonce mismatch");
-        let (f, block) = receipt(&block, &fact_json);
-        let (nonce, hash) = must(bridge::completed(&f, &c.vault));
+        let f = receipt(block, &fact);
+        let (nonce, hash) = must(bridge::completed(f, &c.vault));
         assert_eq!(
             (nonce, hash),
             (batch, b.payments_hash),
@@ -1373,14 +1368,14 @@ pub mod service {
     }
     /// Permissionless relay coordination under this app's native wallet namespace.
     #[action]
-    fn relay(fact_json: String, child: Option<String>) {
-        match ethrelay::evidence(&fact_json) {
+    fn relay(fact: eth::Fact, child: Option<Hash>) {
+        match ethrelay::evidence(&fact) {
             eth::Fact::Update(_) => {
                 assert!(child.is_none(), "Unexpected relay child");
-                ethrelay::Wrapper::call().update(fact_json);
+                ethrelay::Wrapper::call().update(fact);
             }
             eth::Fact::Header(_) => ethrelay::Wrapper::call()
-                .backfill(child.expect("Authenticated child required"), fact_json),
+                .backfill(child.expect("Authenticated child required"), fact),
             _ => panic!("Unsupported relay evidence"),
         }
     }

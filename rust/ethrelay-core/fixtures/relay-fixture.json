@@ -494,7 +494,7 @@
     },
     "proofs": {
       "after": {
-        "claim": "b96450ed326a191c77209ee0344a60217ff5ded6a92ed2655785db792ef24383",
+        "claim": "2771aaab813786f35900b70c93d5bbbc3079476844ae1433313c10e115e9b8ef",
         "fact": {
           "fact": {
             "attested_slot": 9042,
@@ -508,7 +508,7 @@
             },
             "finalized_root": "7ad2aa85bc6752be615a9da8337bdf6a37a528a5fb135d5a8e8db80db5a4f61a",
             "finalized_slot": 9040,
-            "network": "e172a4ff108cd7b8def62c33627aa46aa5432635b66b3e3ff5ce1956a1a92c3b",
+            "network": "faa6be1b85caa47209b1c0a72a8a0732c4ca08567bb0e2918925021efe06c68f",
             "next_committee": null,
             "signature_slot": 9043
           },
@@ -1101,7 +1101,7 @@
         }
       },
       "bootstrap": {
-        "claim": "d67439bece0bf876a040e0bbb63b04a46485b5e634790d8ada48832f73d0aefe",
+        "claim": "de4b48c66a7e8baaab9c52881d0bcbd2da886d4cf96c272bc38e1be5c65a5a92",
         "fact": {
           "fact": {
             "beacon": "28fac8259eed094ffb2a845eee626e2fc0e133556d4b0fa45c37a68d0660af65",
@@ -1113,7 +1113,7 @@
               "receipts_root": "6634554d6f85c7f7ec0202731048b5e560e44755efdbfa03f85644c0a6d4a4be",
               "state_root": "9f6ca5c964953488e0741322d689ea60dd161761d5ce8588ed6829c904e34b2c"
             },
-            "network": "e172a4ff108cd7b8def62c33627aa46aa5432635b66b3e3ff5ce1956a1a92c3b",
+            "network": "faa6be1b85caa47209b1c0a72a8a0732c4ca08567bb0e2918925021efe06c68f",
             "slot": 9000
           },
           "kind": "Bootstrap"
@@ -1701,7 +1701,7 @@
         }
       },
       "bootstrap_after": {
-        "claim": "f8ff60dc6512397f148e9f8ec460b26d99251e3bc97c1935c33a966df0445780",
+        "claim": "e448fed947b227e1da39a14308447bbe69d1ab8613f1d2ac33b31f1402e27342",
         "fact": {
           "fact": {
             "beacon": "920f29ae837e73850526cc981f4e0e4882ec8895c376f3ee714fd954c24c1fd7",
@@ -1713,7 +1713,7 @@
               "receipts_root": "ed2d0dcf3d659d19ad9d9d165ee34a03073b379d57f2ca97e401ee79edcada60",
               "state_root": "92066ae3d581df6963078853e535ce2429eca2bd24f877278c3f0db006da94a3"
             },
-            "network": "e172a4ff108cd7b8def62c33627aa46aa5432635b66b3e3ff5ce1956a1a92c3b",
+            "network": "faa6be1b85caa47209b1c0a72a8a0732c4ca08567bb0e2918925021efe06c68f",
             "slot": 9034
           },
           "kind": "Bootstrap"
@@ -2295,7 +2295,7 @@
         }
       },
       "finalized_before": {
-        "claim": "140894d715ee19b77b2e53867bec8ab9aa4f9a0e3d8e13135ac151fad7ad0c62",
+        "claim": "69fa6893344d39489368b1bf3dd3aba4d7c42572c6863d23e9fb13ccae0b10c7",
         "fact": {
           "fact": {
             "attested_slot": 9030,
@@ -2309,7 +2309,7 @@
             },
             "finalized_root": "3e477a91a46d25ac914df68db92ef60d017cfa75555fe16270873ccc94fd5d2d",
             "finalized_slot": 9020,
-            "network": "e172a4ff108cd7b8def62c33627aa46aa5432635b66b3e3ff5ce1956a1a92c3b",
+            "network": "faa6be1b85caa47209b1c0a72a8a0732c4ca08567bb0e2918925021efe06c68f",
             "next_committee": "fd0ec57c38c0ec66526806e4d5a829466550432cd9b0f3b376cd6b9241525584",
             "signature_slot": 9031
           },
@@ -3441,7 +3441,7 @@
         }
       },
       "four": {
-        "claim": "877101d34a7f4298b3dbeeeb7d10712597d80f7e0ed06ce31c76084f6c3cf67e",
+        "claim": "766447d9f9be25ddd3e50949bf0bcdbce67a6567cd11b2e42d81f6159dcfc310",
         "fact": {
           "fact": {
             "block_hash": "26f884801cdedad78917ab3292abbb9796643770126c9300fbdfcc18c5ee3199",
@@ -3458,7 +3458,7 @@
         }
       },
       "signed_across": {
-        "claim": "3ad51f4e95e6e398317cf36be91cd82fbd474b25539329048a7668959f165efa",
+        "claim": "c6fc8b1cb5b8796328dbbfed10cec3a6aab7567f51e2f55ac71c27d5a4c20c4d",
         "fact": {
           "fact": {
             "attested_slot": 9023,
@@ -3472,7 +3472,7 @@
             },
             "finalized_root": "39cc927ff362b5ddf562658c8eedc5abaacce7d08f0973eb7572fbe23797e195",
             "finalized_slot": 9010,
-            "network": "e172a4ff108cd7b8def62c33627aa46aa5432635b66b3e3ff5ce1956a1a92c3b",
+            "network": "faa6be1b85caa47209b1c0a72a8a0732c4ca08567bb0e2918925021efe06c68f",
             "next_committee": null,
             "signature_slot": 9025
           },
@@ -4088,7 +4088,7 @@
   },
   "proofs": {
     "account": {
-      "claim": "fe054f471cf7dad41398114b22ee6829e8b309ccf4e2de139dd502d9768885db",
+      "claim": "6ea1d978f9f6df3fe1b6279ed29c75ddc399721c42fa79976d2440e3e7e703da",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -4113,7 +4113,7 @@
       }
     },
     "bootstrap": {
-      "claim": "fa1a699df5de9335d97b29ba677322f1b32838292dfb98e7a7b7ca170578592b",
+      "claim": "a06c9d7d27c8e0c5566b5e94c0a0b271803137725ee945700eb85edd52f63ead",
       "fact": {
         "fact": {
           "beacon": "28fac8259eed094ffb2a845eee626e2fc0e133556d4b0fa45c37a68d0660af65",
@@ -4125,7 +4125,7 @@
             "receipts_root": "6634554d6f85c7f7ec0202731048b5e560e44755efdbfa03f85644c0a6d4a4be",
             "state_root": "9f6ca5c964953488e0741322d689ea60dd161761d5ce8588ed6829c904e34b2c"
           },
-          "network": "b8d6ccdd27ec1d5acdf92e1f70997774682573e1e561a1e62817340f67895db2",
+          "network": "1b9b7f287450eeea1d4b6599c5178954689e8ea88b193281d8cce0e2e3af1a4d",
           "slot": 9000
         },
         "kind": "Bootstrap"
@@ -4707,7 +4707,7 @@
       }
     },
     "completed": {
-      "claim": "d355a712cd05bd8e9f5deadcd05cb30dc0fe2e1e938c8c69388aa8bd3e8543d5",
+      "claim": "a31c2fc9e9b8582ab3ffafa61fd0ef4d05e5593a12cbc4c04c05c01426369dd9",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -4735,7 +4735,7 @@
       }
     },
     "completed_kept": {
-      "claim": "db1f7560b12919ae24be1d89d0a309c4fb105e6aaacb17216f58ade5194f6c0c",
+      "claim": "b46944501883e0f6eb74d44f1380e21ddc5fedb3d75b4732ecbf5c9e2dcbc23d",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -4764,7 +4764,7 @@
       }
     },
     "completed_mixed": {
-      "claim": "399c9c99d5448ef7c370c346754d51273a2159363adcff1fdcfa8f9eb707e13a",
+      "claim": "12c175bb702cd7a42c77f24100fa67ae555fe1494ac41e287e0f9c641c0b6c7d",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -4793,7 +4793,7 @@
       }
     },
     "completed_update": {
-      "claim": "35375f35ab9741b216d6f5a4bc383ba4e2fbadfb6780084aa4c4a6a9a316aee0",
+      "claim": "f331796177ea46bb66f3b72b663e853344c91889391f1db6df307a1c0bf0f9ec",
       "fact": {
         "fact": {
           "attested_slot": 9022,
@@ -4807,7 +4807,7 @@
           },
           "finalized_root": "3e477a91a46d25ac914df68db92ef60d017cfa75555fe16270873ccc94fd5d2d",
           "finalized_slot": 9020,
-          "network": "b8d6ccdd27ec1d5acdf92e1f70997774682573e1e561a1e62817340f67895db2",
+          "network": "1b9b7f287450eeea1d4b6599c5178954689e8ea88b193281d8cce0e2e3af1a4d",
           "next_committee": "fd0ec57c38c0ec66526806e4d5a829466550432cd9b0f3b376cd6b9241525584",
           "signature_slot": 9023
         },
@@ -5926,7 +5926,7 @@
       }
     },
     "config": {
-      "claim": "5f9ba1530f7e8eb5377577a7a27b2bddbe4128eb582d8ee55bbb4cd8a8e6034e",
+      "claim": "436648e24ef95269b4ca054c674af15716c870d1687ce50172fb31d31bb70164",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -5954,7 +5954,7 @@
       }
     },
     "deposit": {
-      "claim": "3a3c8db0a85f239e7f0158e06a8a50b77731097cb4e02c7c6dd95f076a69998c",
+      "claim": "4f14f504dd4a3ced0492363adef0e6c7dfcfbc031e4fc445c9eb96095c003b39",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -5982,7 +5982,7 @@
       }
     },
     "deposit_coin": {
-      "claim": "ac0fbcf67e33b8b2e38a958b7f0bae43cb9370e41d466c501dffe96d34e6e12f",
+      "claim": "0ccf3c572b92e3c255fb529eef00512c2a182c638d85a26e5b9925c60fd0591d",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -6011,7 +6011,7 @@
       }
     },
     "deposit_tether": {
-      "claim": "dbf321e77a6b64e2ff73d8dee712468e154b6c14358012daf7835d1ec1538ac4",
+      "claim": "1d8dae362e9fc569240ad37c6e34f25293e5d61c1f0441c65045b6d632caadcd",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -6040,7 +6040,7 @@
       }
     },
     "deposit_update": {
-      "claim": "85c01c993e541b371aa67c2e34439ae73c0ce56e4ad35e6d77670b6ea19d1008",
+      "claim": "8dbb7fdbfa7a4d9a81b43048bbe7505cac9cf38705d232bd65a8bbd714294d51",
       "fact": {
         "fact": {
           "attested_slot": 9012,
@@ -6054,7 +6054,7 @@
           },
           "finalized_root": "39cc927ff362b5ddf562658c8eedc5abaacce7d08f0973eb7572fbe23797e195",
           "finalized_slot": 9010,
-          "network": "b8d6ccdd27ec1d5acdf92e1f70997774682573e1e561a1e62817340f67895db2",
+          "network": "1b9b7f287450eeea1d4b6599c5178954689e8ea88b193281d8cce0e2e3af1a4d",
           "next_committee": "fd0ec57c38c0ec66526806e4d5a829466550432cd9b0f3b376cd6b9241525584",
           "signature_slot": 9013
         },
@@ -7173,7 +7173,7 @@
       }
     },
     "registered_coin": {
-      "claim": "e04226ac3c374ce157e5900620933f7fb77b75296ac1a0ee0d4989abd809a5d6",
+      "claim": "40ab7959f0a6667c9150477e48a54e5db73b12aa51d3628be0ee21323da42721",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -7202,7 +7202,7 @@
       }
     },
     "registered_tether": {
-      "claim": "80a48008920b5fd3020926548d7c9ced7ddd99df910e084a264215ed952191cc",
+      "claim": "9a85a853fe773ffc40f92c4d12edd442a9864902c0ef2d669f17b811a80c56ac",
       "fact": {
         "fact": {
           "address": "e78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
@@ -7231,7 +7231,7 @@
       }
     },
     "rotation": {
-      "claim": "73acc19f1c2212d4f4e13252b8ad52e05184060276dd8f42b40f566a12990144",
+      "claim": "371c23dbe74ca61b6ef2a4526c18507f51fad897651d2d077da19d962c7a5b88",
       "fact": {
         "fact": {
           "attested_slot": 16392,
@@ -7245,7 +7245,7 @@
           },
           "finalized_root": "8ecb2f75fdde8bc3a6502325b12260b92acb85c19db465242343b05e53ebc183",
           "finalized_slot": 16390,
-          "network": "b8d6ccdd27ec1d5acdf92e1f70997774682573e1e561a1e62817340f67895db2",
+          "network": "1b9b7f287450eeea1d4b6599c5178954689e8ea88b193281d8cce0e2e3af1a4d",
           "next_committee": "ee9c8f9bd758fa61c5e431c85393f7209dfb26b6ec759fb0764e562940271923",
           "signature_slot": 16393
         },

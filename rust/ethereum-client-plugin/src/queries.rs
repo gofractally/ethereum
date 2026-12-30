@@ -1,31 +1,18 @@
-//! What the plugin asks the bridge's query service (`eth+1`,
-//! ../../query/src/graphql.rs), how it reads the answer, and how it
-//! applies the service's word (`BridgeUi`) to what it read: the texts, the
-//! answer's shape, the fold, and nothing else. Nothing here asks a host.
-//!
-//! WHAT IS HELD IS THE WHOLE OF WHAT IS ANSWERED: every coin (ETH and each
-//! ERC20 coin the bridge has, with its token), each deposit and withdrawal
-//! with its coin, each batch with its payments. What the views show of it
-//! is `live.rs`'s to choose. An address and a hash are bytes in the
-//! service's events and in the query service's schema (which a JSON answer
-//! writes as their hex digits); they are held as their hex digits (lower
-//! case, no `0x`), and a block of all zeros (none yet) as the empty text.
-//!
-//! In a file of its own because the service's tests ask a real query
-//! service these very texts on a simulated chain, read its answer with
-//! this very code, and apply the events the service really emitted with
-//! this very fold (../../service/src/tests.rs names this file): the
-//! plugin's own tests play the node, and a field renamed in the query
-//! service alone, a number it writes another way, or an event applied
-//! otherwise than the service means it would otherwise fail nowhere.
-//!
-//! THE FOLD ONLY ADDS, REPLACES AND REMOVES. It reads nothing and asks
-//! nothing; an event about something that is not held is ignored. That
-//! an event is newer than what is held is its caller's to know (the
-//! plugin compares blocks; `live.rs`).
+//! Binary queries of the bridge service and the fold of its UI events.
+//! The cache owns only the selected fields that must outlive each PQL reply.
+//! Addresses, signatures, accounts and hashes retain their wire types.
+//! The chain tests replay events and compare against the actual /pql response.
+#[path = "prepared.rs"]
+mod prepared;
+
+#[cfg(test)]
+pub fn check_schema(bytes: &[u8]) {
+    prepared::check_schema(bytes);
+}
+
 use super::BridgeUi;
 use psibase::AccountNumber;
-use serde::Deserialize;
+use psio::{PsszPack, PsszUnpack};
 
 /// The most deposits, and withdrawals, of one account that are held (the
 /// query service's own bound).
@@ -38,209 +25,117 @@ pub const MAX_COINS: usize = 50;
 /// A batch's `status` when the vault's execution of it is proven.
 const SETTLED: u8 = 1;
 
-/// What is everybody's: the bridge (null before it is set up), the coins
-/// (the first 50, by their tokens) and the newest batches.
-pub const PUBLIC_QUERY: &str = "query { bridge { chainId vault paused feeBps publisherBps withdrawalFee batchSize treasury signers { index provider address } batch } coins { token contract decimals places reserve locked } batches { nonce status gathered made settled block digest payments { token receiver units } signatures } }";
-/// The fields of what is one account's own (`mine(owner: ...)`).
-pub const MINE_FIELDS: &str = "{ held deposits { id token amount credited fee bounty publisher block time } withdrawals { id token receiver amount fee created finished status batch } }";
-/// The fields of one batch's detail (`batch(nonce: ...)`).
-pub const BATCH_FIELDS: &str = "{ batch { nonce status gathered made settled block digest payments { token receiver units } signatures } published call }";
-
-/// The most deposits one read asks about (the query service's own bound
-/// of one `credited`).
+/// The maximum number of deposit IDs accepted by the service.
 pub const MAX_CREDITED: usize = 32;
-/// The fields of what the relay holds that a proof of finality must
-/// agree with (`relay`; the query service asks the relay).
-pub const RELAY_FIELDS: &str = "{ network period current next slot root }";
 
-/// The query of what is `owner`'s own. `owner` is an account's name: the
-/// caller holds it to letters, digits and `-` before it is written here.
-pub fn mine_query(owner: &str) -> String {
-    format!("query {{ mine(owner: \"{owner}\") {MINE_FIELDS} }}")
+/// The owner's account number is a typed variable. The service independently
+/// compares it with the authenticated caller before answering either query.
+pub fn mine_query(owner: AccountNumber) -> Result<Vec<u8>, &'static str> {
+    prepared::MINE.request(|values| values.value(&owner))
 }
-/// The query of one batch's detail.
-pub fn batch_query(nonce: u64) -> String {
-    format!("query {{ batch(nonce: {nonce}) {BATCH_FIELDS} }}")
+pub fn public_query() -> Result<Vec<u8>, &'static str> {
+    prepared::PUBLIC.request(|_| {})
 }
-/// THE ONE READ A PERSON'S OWN PROOF IS MADE WITH: whether each of these
-/// deposits of the vault's is credited (at most [`MAX_CREDITED`]), and
-/// what the relay holds. Asked inside a read the person caused.
-pub fn proving_query(ids: &[u64]) -> String {
-    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
-    format!(
-        "query {{ credited(ids: [{}]) relay {RELAY_FIELDS} }}",
-        list.join(", ")
-    )
+pub fn watch_query() -> Result<Vec<u8>, &'static str> {
+    prepared::WATCH.request(|_| {})
 }
-/// The query of whether each of these deposits of the vault's is credited.
-pub fn credited_query(ids: &[u64]) -> String {
-    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
-    format!("query {{ credited(ids: [{}]) }}", list.join(", "))
+pub fn batch_query(nonce: u64) -> Result<Vec<u8>, &'static str> {
+    prepared::BATCH.request(|values| values.value(&nonce))
 }
-
-/// The query of what the bridge holds for `owner` of each of the coins
-/// `tokens`, in their order (at most [`MAX_COINS`]). `owner` is an
-/// account's name: the caller holds it to letters, digits and `-`.
-pub fn held_query(owner: &str, tokens: &[u32]) -> String {
-    let list: Vec<String> = tokens.iter().map(u32::to_string).collect();
-    format!(
-        "query {{ held(owner: \"{owner}\", tokens: [{}]) }}",
-        list.join(", ")
-    )
+pub fn held_query(owner: AccountNumber, tokens: &[u32]) -> Result<Vec<u8>, &'static str> {
+    if tokens.len() > MAX_COINS {
+        return Err("at most 50 coins at a time");
+    }
+    prepared::HELD.request(|values| {
+        values.value(&owner);
+        values.value(tokens);
+    })
+}
+pub fn credited_query(ids: &[u64]) -> Result<Vec<u8>, &'static str> {
+    if ids.len() > MAX_CREDITED {
+        return Err("at most 32 deposits at a time");
+    }
+    prepared::CREDITED.request(|values| values.value(ids))
+}
+pub fn proving_query(ids: &[u64]) -> Result<Vec<u8>, &'static str> {
+    if ids.len() > MAX_CREDITED {
+        return Err("at most 32 deposits at a time");
+    }
+    prepared::PROVING.request(|values| values.value(ids))
 }
 
-/// Bytes as they are held: their hex digits, lower case.
+/// Lowercase digits for the display API only.
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    ethrelay_core::hex(bytes)
 }
-/// A block's hash as it is held: its hex digits, and nothing for the
+/// Display a block hash as digits, and nothing for the
 /// zeros that stand for no block yet.
-fn block_hex(bytes: &[u8]) -> String {
+pub fn block_hex(bytes: &[u8]) -> String {
     if bytes.iter().all(|byte| *byte == 0) {
         String::new()
     } else {
         hex(bytes)
     }
 }
-/// Bytes of an answer (an address, a hash, a signature, a call), held as
-/// their hex digits. JSON has no bytes: a door writes them as a list of
-/// numbers or as their hex digits, and either is read.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Bytes {
-    Numbers(Vec<u8>),
-    Digits(String),
-}
-impl Bytes {
-    fn hex(self) -> String {
-        match self {
-            Bytes::Numbers(bytes) => hex(&bytes),
-            Bytes::Digits(digits) => digits.to_ascii_lowercase(),
-        }
-    }
-}
-fn hex_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
-    Ok(Bytes::deserialize(from)?.hex())
-}
-/// A block's hash of an answer, held as [`block_hex`] holds one: nothing
-/// for the zeros that stand for no block yet.
-fn block_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
-    let digits = Bytes::deserialize(from)?.hex();
-    Ok(if digits.bytes().all(|digit| digit == b'0') {
-        String::new()
-    } else {
-        digits
-    })
-}
-/// The same, where none may be said (null).
-fn opt_hex_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
-    Ok(Option::<Bytes>::deserialize(from)?.map(Bytes::hex))
-}
-fn hexes_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
-    Ok(Vec::<Bytes>::deserialize(from)?
-        .into_iter()
-        .map(Bytes::hex)
-        .collect())
-}
-
-/// A 64-bit number of an answer. The text door writes one as a JSON
-/// number or as its digits in a string, by who compiled the query: both
-/// are read.
-fn u64_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Said {
-        Number(u64),
-        Digits(String),
-    }
-    match Said::deserialize(from)? {
-        Said::Number(number) => Ok(number),
-        Said::Digits(digits) => digits.parse().map_err(serde::de::Error::custom),
-    }
-}
-/// The same, where none may be said (null).
-fn opt_u64_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
-    #[derive(Deserialize)]
-    struct Said(#[serde(deserialize_with = "u64_said")] u64);
-    Ok(Option::<Said>::deserialize(from)?.map(|said| said.0))
-}
-
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct Signer {
     pub index: u32,
-    pub provider: String,
-    #[serde(deserialize_with = "hex_said")]
-    pub address: String,
+    pub provider: AccountNumber,
+    pub address: [u8; 20],
 }
 
 /// The bridge's terms, and its one outstanding batch.
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct Bridge {
-    #[serde(deserialize_with = "u64_said")]
     pub chain_id: u64,
-    #[serde(deserialize_with = "hex_said")]
-    pub vault: String,
+    pub vault: [u8; 20],
     pub paused: bool,
     pub fee_bps: u32,
     pub publisher_bps: u32,
-    #[serde(deserialize_with = "u64_said")]
     pub withdrawal_fee: u64,
     pub batch_size: u32,
-    pub treasury: String,
+    pub treasury: AccountNumber,
     pub signers: Vec<Signer>,
-    #[serde(deserialize_with = "opt_u64_said")]
     pub batch: Option<u64>,
 }
 
 /// A coin: ETH (its contract is all zeros) or an ERC20 coin.
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct Coin {
     pub token: u32,
-    #[serde(deserialize_with = "hex_said")]
-    pub contract: String,
+    pub contract: [u8; 20],
     pub decimals: u8,
     pub places: u8,
-    #[serde(deserialize_with = "u64_said")]
     pub reserve: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub locked: u64,
 }
 impl Coin {
     /// Whether it is ETH: the coin whose contract is all zeros.
     pub fn is_eth(&self) -> bool {
-        self.contract.bytes().all(|digit| digit == b'0')
+        self.contract == [0; 20]
     }
 }
 
 /// One payment of a batch, as Ethereum sees it.
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct Payment {
     pub token: u32,
-    #[serde(deserialize_with = "hex_said")]
-    pub receiver: String,
-    #[serde(deserialize_with = "u64_said")]
+    pub receiver: [u8; 20],
     pub units: u64,
 }
 
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct Batch {
-    #[serde(deserialize_with = "u64_said")]
     pub nonce: u64,
     pub status: u8,
     pub gathered: u8,
-    #[serde(deserialize_with = "u64_said")]
     pub made: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub settled: u64,
-    #[serde(deserialize_with = "block_said")]
-    pub block: String,
-    #[serde(deserialize_with = "hex_said")]
-    pub digest: String,
+    pub block: [u8; 32],
+    pub digest: [u8; 32],
     pub payments: Vec<Payment>,
     /// Once two are gathered: the two the vault is called with.
-    #[serde(deserialize_with = "hexes_said")]
-    pub signatures: Vec<String>,
+    pub signatures: Vec<[u8; 65]>,
 }
 impl Batch {
     /// Two signatures are gathered: its call can be sent to the vault.
@@ -258,9 +153,9 @@ impl Batch {
     }
 }
 
-/// What is everybody's, as [`PUBLIC_QUERY`] is answered and as the
+/// What is everybody's, as [`public_query`] is answered and as the
 /// service's `Terms`, `Coin` and `Batch` keep it.
-#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, Default, PartialEq, Eq)]
 pub struct Public {
     pub bridge: Option<Bridge>,
     /// By their tokens: ETH, the first made, is first.
@@ -297,43 +192,29 @@ pub struct OfEth {
     pub locked: u64,
 }
 
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct Deposit {
-    #[serde(deserialize_with = "u64_said")]
     pub id: u64,
     pub token: u32,
-    #[serde(deserialize_with = "u64_said")]
     pub amount: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub credited: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub fee: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub bounty: u64,
-    pub publisher: String,
-    #[serde(deserialize_with = "block_said")]
-    pub block: String,
-    #[serde(deserialize_with = "u64_said")]
+    pub publisher: AccountNumber,
+    pub block: [u8; 32],
     pub time: u64,
 }
 
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct Withdrawal {
-    #[serde(deserialize_with = "u64_said")]
     pub id: u64,
     pub token: u32,
-    #[serde(deserialize_with = "hex_said")]
-    pub receiver: String,
-    #[serde(deserialize_with = "u64_said")]
+    pub receiver: [u8; 20],
     pub amount: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub fee: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub created: u64,
-    #[serde(deserialize_with = "u64_said")]
     pub finished: u64,
     pub status: u8,
-    #[serde(deserialize_with = "opt_u64_said")]
     pub batch: Option<u64>,
 }
 
@@ -343,9 +224,8 @@ pub struct Withdrawal {
 /// of the bridge's changes it here. What is SHOWN as held, of ETH and of
 /// every other coin, is not this figure: it is the wallet's word or a
 /// read of `held(owner, tokens)`, `live.rs`.)
-#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mine {
-    #[serde(deserialize_with = "u64_said")]
     pub held: u64,
     pub deposits: Vec<Deposit>,
     pub withdrawals: Vec<Withdrawal>,
@@ -353,113 +233,142 @@ pub struct Mine {
 
 /// One batch's detail, as `batch(nonce)` is answered: the batch, whose
 /// signatures its providers have published (the signing app's, as of the
-/// read), and the call that executes it (hex digits; none until two
+/// read), and the call that executes it (raw bytes, empty until two
 /// signatures are gathered).
-#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(PsszPack, PsszUnpack, Debug, Clone, PartialEq, Eq)]
 pub struct BatchDetail {
     pub batch: Batch,
     pub published: Vec<bool>,
-    #[serde(deserialize_with = "hex_said")]
-    pub call: String,
+    pub call: Vec<u8>,
 }
 
-#[derive(Deserialize)]
-struct Answer<T> {
-    data: Option<T>,
-    errors: Option<serde_json::Value>,
-}
-
-/// The data of the query service's answer, or why it says nothing: its
-/// refusal in its own words.
-fn data_of<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, String> {
-    let answer: Answer<T> = serde_json::from_str(text)
-        .map_err(|_| "the bridge's answer could not be read".to_string())?;
-    // (No refusal is no `errors`, a null, or an empty list.)
-    let refused = answer.errors.filter(|errors| {
-        !errors.is_null() && errors.as_array().map_or(true, |list| !list.is_empty())
-    });
-    match (answer.data, refused) {
-        (Some(data), None) => Ok(data),
-        (_, errors) => Err(format!(
-            "the bridge refused: {}",
-            errors.unwrap_or_default()
-        )),
+/// The prepared decoder checks both the PSSZ response envelope and the
+/// exact selected record. A missing nullable resolver is only meaningful
+/// after the server has returned a complete response with no field errors.
+fn data_of<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>>(
+    body: &[u8],
+) -> Result<T, String> {
+    use psio::graphql::prepared::{read, Answer};
+    match read::<T>(body)? {
+        Answer::Data {
+            data: Some(data),
+            errors,
+        } if errors.is_empty() => Ok(data),
+        Answer::Refused(reason) => Err(format!("the bridge refused: {reason}")),
+        Answer::OtherDefinitions => Err("the bridge schema changed".into()),
+        _ => Err("the bridge did not return a complete answer".into()),
     }
 }
 
-/// What [`PUBLIC_QUERY`] was answered. A bridge that is not set up is
-/// answered null: that is a state, not a failure.
-pub fn public_of(text: &str) -> Result<Public, String> {
-    data_of(text)
+pub fn public_of(body: &[u8]) -> Result<Public, String> {
+    data_of(body)
 }
-/// What [`mine_query`] was answered.
-pub fn mine_of(text: &str) -> Result<Mine, String> {
-    #[derive(Deserialize)]
+pub fn mine_of(body: &[u8]) -> Result<Mine, String> {
+    #[derive(PsszPack, PsszUnpack)]
     struct Data {
-        mine: Mine,
+        mine: Option<Mine>,
     }
-    data_of::<Data>(text).map(|data| data.mine)
+    data_of::<Data>(body)?
+        .mine
+        .ok_or_else(|| "missing account data".into())
 }
-/// What [`batch_query`] was answered; none: there is no such batch.
-pub fn batch_of(text: &str) -> Result<Option<BatchDetail>, String> {
-    #[derive(Deserialize)]
+pub fn batch_of(body: &[u8]) -> Result<Option<BatchDetail>, String> {
+    #[derive(PsszPack, PsszUnpack)]
     struct Data {
         batch: Option<BatchDetail>,
     }
-    data_of::<Data>(text).map(|data| data.batch)
+    Ok(data_of::<Data>(body)?.batch)
 }
-/// What [`held_query`] was answered: units, in the order asked.
-pub fn held_of(text: &str) -> Result<Vec<u64>, String> {
-    #[derive(Deserialize)]
-    struct Units(#[serde(deserialize_with = "u64_said")] u64);
-    #[derive(Deserialize)]
+pub fn held_of(body: &[u8]) -> Result<Vec<u64>, String> {
+    #[derive(PsszPack, PsszUnpack)]
     struct Data {
-        held: Vec<Units>,
+        held: Option<Vec<u64>>,
     }
-    data_of::<Data>(text).map(|data| data.held.into_iter().map(|units| units.0).collect())
+    data_of::<Data>(body)?
+        .held
+        .ok_or_else(|| "missing balances".into())
 }
-/// What [`credited_query`] was answered.
-pub fn credited_of(text: &str) -> Result<Vec<bool>, String> {
-    #[derive(Deserialize)]
+pub fn credited_of(body: &[u8]) -> Result<Vec<bool>, String> {
+    #[derive(PsszPack, PsszUnpack)]
     struct Data {
-        credited: Vec<bool>,
+        credited: Option<Vec<bool>>,
     }
-    data_of::<Data>(text).map(|data| data.credited)
+    data_of::<Data>(body)?
+        .credited
+        .ok_or_else(|| "missing deposit status".into())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct RelayNetwork {
+    pub genesis_root: [u8; 32],
+    pub genesis_time: u64,
+    pub forks: Vec<RelayFork>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct RelayFork {
+    pub epoch: u64,
+    pub version: [u8; 4],
+    pub layout: ethrelay_core::Layout,
 }
 
 /// What the relay holds that a proof of finality must agree with: its
-/// network's rules as it was given them (JSON), the sync-committee period
+/// network's rules as a typed schedule, the sync-committee period
 /// it is in, the root of that period's committee and of the next one (if
 /// it was shown it), and the finalized block it holds (slot and root).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct RelayHeld {
-    pub network: String,
-    #[serde(deserialize_with = "u64_said")]
+    pub network: RelayNetwork,
     pub period: u64,
-    #[serde(deserialize_with = "hex_said")]
-    pub current: String,
-    #[serde(deserialize_with = "opt_hex_said")]
-    pub next: Option<String>,
-    #[serde(deserialize_with = "u64_said")]
+    pub current: [u8; 32],
+    pub next: Option<[u8; 32]>,
     pub slot: u64,
-    #[serde(deserialize_with = "hex_said")]
-    pub root: String,
+    pub root: [u8; 32],
 }
-/// What the relay holds, as [`proving_query`] is answered. `Ok(None)`:
-/// the relay is not set up.
-pub fn relay_of(text: &str) -> Result<Option<RelayHeld>, String> {
-    #[derive(Deserialize)]
+/// Decode the status and relay together. The two nullable layers
+/// distinguish a missing answer from a relay that has never been initialized.
+pub fn proving_of(body: &[u8]) -> Result<(Vec<bool>, Option<RelayHeld>), String> {
+    #[derive(PsszPack, PsszUnpack)]
     struct Data {
-        relay: Option<RelayHeld>,
+        credited: Option<Vec<bool>>,
+        relay: Option<Option<RelayHeld>>,
     }
-    data_of::<Data>(text).map(|data| data.relay)
+    let data = data_of::<Data>(body)?;
+    Ok((
+        data.credited.ok_or("missing deposit status")?,
+        data.relay.ok_or("missing relay answer")?,
+    ))
+}
+
+/// Match the service's sorted, bounded projection. An event outside the
+/// retained window cannot change it. Compare only the affected row.
+fn upsert<T: PartialEq, K: Ord>(
+    rows: &mut Vec<T>,
+    row: T,
+    key: impl Fn(&T) -> K,
+    limit: usize,
+) -> bool {
+    match rows.binary_search_by_key(&key(&row), key) {
+        Ok(at) if rows[at] == row => false,
+        Ok(at) => {
+            rows[at] = row;
+            true
+        }
+        Err(at) if at >= limit => false,
+        Err(at) => {
+            if rows.len() == limit {
+                rows.pop();
+            }
+            rows.insert(at, row);
+            true
+        }
+    }
 }
 
 impl Public {
     /// ONE EVENT OF THE SERVICE THAT IS EVERYBODY'S (`Terms`, `Coin`,
     /// `Batch`), put into what is held. Whether anything changed.
     pub fn take(&mut self, event: &BridgeUi) -> bool {
-        let before = self.clone();
         match event {
             BridgeUi::Terms {
                 chain_id,
@@ -482,18 +391,18 @@ impl Public {
                 let batch = self.bridge.as_ref().and_then(|b| b.batch);
                 let signer = |index: u32, provider: &AccountNumber, address: &[u8; 20]| Signer {
                     index,
-                    provider: provider.to_string(),
-                    address: hex(address),
+                    provider: *provider,
+                    address: *address,
                 };
-                self.bridge = Some(Bridge {
+                let next = Some(Bridge {
                     chain_id: *chain_id,
-                    vault: hex(vault),
+                    vault: *vault,
                     paused: *paused,
                     fee_bps: *fee_bps as u32,
                     publisher_bps: *publisher_bps as u32,
                     withdrawal_fee: *withdrawal_fee,
                     batch_size: *batch_size,
-                    treasury: treasury.to_string(),
+                    treasury: *treasury,
                     signers: vec![
                         signer(0, provider_0, signer_0),
                         signer(1, provider_1, signer_1),
@@ -501,6 +410,11 @@ impl Public {
                     ],
                     batch,
                 });
+                if self.bridge == next {
+                    return false;
+                }
+                self.bridge = next;
+                true
             }
             BridgeUi::Coin {
                 token,
@@ -512,26 +426,13 @@ impl Public {
             } => {
                 let row = Coin {
                     token: *token,
-                    contract: hex(contract),
+                    contract: *contract,
                     decimals: *decimals,
                     places: *places,
                     reserve: *reserve,
                     locked: *locked,
                 };
-                match self.coins.iter().position(|c| c.token == *token) {
-                    Some(at) => self.coins[at] = row,
-                    None => {
-                        // (By their tokens, the lowest first; the first
-                        // 50 are held, as the query answers them.)
-                        let place = self
-                            .coins
-                            .iter()
-                            .position(|c| c.token > *token)
-                            .unwrap_or(self.coins.len());
-                        self.coins.insert(place, row);
-                        self.coins.truncate(MAX_COINS);
-                    }
-                }
+                upsert(&mut self.coins, row, |coin| coin.token, MAX_COINS)
             }
             BridgeUi::Batch {
                 nonce,
@@ -550,45 +451,41 @@ impl Public {
                     gathered: *gathered,
                     made: *made,
                     settled: *settled,
-                    block: block_hex(block),
-                    digest: hex(digest),
+                    block: *block,
+                    digest: *digest,
                     payments: payments
                         .0
                         .iter()
                         .map(|p| Payment {
                             token: p.token,
-                            receiver: hex(&p.receiver),
+                            receiver: p.receiver,
                             units: p.units,
                         })
                         .collect(),
-                    signatures: signatures.0.iter().map(|s| hex(s)).collect(),
+                    signatures: signatures.0.to_vec(),
                 };
                 // The bridge's one outstanding batch: this one until it is
                 // settled, and none then.
+                let mut changed = false;
                 if let Some(bridge) = self.bridge.as_mut() {
+                    let old = bridge.batch;
                     if *status != SETTLED {
                         bridge.batch = Some(*nonce);
                     } else if bridge.batch == Some(*nonce) {
                         bridge.batch = None;
                     }
+                    changed = old != bridge.batch;
                 }
-                match self.batches.iter().position(|b| b.nonce == *nonce) {
-                    Some(at) => self.batches[at] = row,
-                    None => {
-                        // (Newest first.)
-                        let place = self
-                            .batches
-                            .iter()
-                            .position(|b| b.nonce < *nonce)
-                            .unwrap_or(self.batches.len());
-                        self.batches.insert(place, row);
-                        self.batches.truncate(MAX_BATCHES);
-                    }
-                }
+                let updated = upsert(
+                    &mut self.batches,
+                    row,
+                    |batch| std::cmp::Reverse(batch.nonce),
+                    MAX_BATCHES,
+                );
+                updated || changed
             }
-            _ => {}
+            _ => false,
         }
-        *self != before
     }
 }
 
@@ -600,7 +497,6 @@ impl Mine {
     // (Told apart BY NUMBER: a number turned to text is not always the
     // account's name.)
     pub fn take(&mut self, me: AccountNumber, event: &BridgeUi) -> bool {
-        let before = self.clone();
         match event {
             BridgeUi::Credited {
                 owner,
@@ -614,29 +510,33 @@ impl Mine {
                 block,
                 time,
             } if *owner == me => {
-                if !self.deposits.iter().any(|d| d.id == *id) {
-                    // (Newest first: by the vault's number.)
-                    let place = self
-                        .deposits
-                        .iter()
-                        .position(|d| d.id < *id)
-                        .unwrap_or(self.deposits.len());
-                    self.deposits.insert(
-                        place,
-                        Deposit {
-                            id: *id,
-                            token: *token,
-                            amount: *amount,
-                            credited: *credited,
-                            fee: *fee,
-                            bounty: *bounty,
-                            publisher: publisher.to_string(),
-                            block: block_hex(block),
-                            time: *time,
-                        },
-                    );
-                    self.deposits.truncate(MAX_ROWS);
+                // A credit is immutable, even when an old event is replayed.
+                let place = match self
+                    .deposits
+                    .binary_search_by_key(&std::cmp::Reverse(*id), |d| std::cmp::Reverse(d.id))
+                {
+                    Ok(_) => return false,
+                    Err(at) if at >= MAX_ROWS => return false,
+                    Err(at) => at,
+                };
+                if self.deposits.len() == MAX_ROWS {
+                    self.deposits.pop();
                 }
+                self.deposits.insert(
+                    place,
+                    Deposit {
+                        id: *id,
+                        token: *token,
+                        amount: *amount,
+                        credited: *credited,
+                        fee: *fee,
+                        bounty: *bounty,
+                        publisher: *publisher,
+                        block: *block,
+                        time: *time,
+                    },
+                );
+                true
             }
             BridgeUi::Request {
                 owner,
@@ -653,7 +553,7 @@ impl Mine {
                 let row = Withdrawal {
                     id: *id,
                     token: *token,
-                    receiver: hex(receiver),
+                    receiver: *receiver,
                     amount: *amount,
                     fee: *fee,
                     created: *created,
@@ -661,22 +561,85 @@ impl Mine {
                     status: *status,
                     batch: *batch,
                 };
-                match self.withdrawals.iter().position(|w| w.id == *id) {
-                    Some(at) => self.withdrawals[at] = row,
-                    None => {
-                        // (Newest first.)
-                        let place = self
-                            .withdrawals
-                            .iter()
-                            .position(|w| w.id < *id)
-                            .unwrap_or(self.withdrawals.len());
-                        self.withdrawals.insert(place, row);
-                        self.withdrawals.truncate(MAX_ROWS);
-                    }
-                }
+                upsert(
+                    &mut self.withdrawals,
+                    row,
+                    |w| std::cmp::Reverse(w.id),
+                    MAX_ROWS,
+                )
             }
-            _ => {}
+            _ => false,
         }
-        *self != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_are_bounded_and_failed_answers_are_never_empty_successes() {
+        let alice = psibase::account!("alice");
+        assert!(held_query(alice, &[1; MAX_COINS]).is_ok());
+        assert!(held_query(alice, &[1; MAX_COINS + 1]).is_err());
+        assert!(credited_query(&[1; MAX_CREDITED]).is_ok());
+        assert!(proving_query(&[1; MAX_CREDITED + 1]).is_err());
+        for reply in [&[][..], &[0, 1, 0, 0, 0], &[1, b'x'], &[2]] {
+            assert!(public_of(reply).is_err());
+            assert!(mine_of(reply).is_err());
+            assert!(batch_of(reply).is_err());
+            assert!(held_of(reply).is_err());
+            assert!(credited_of(reply).is_err());
+            assert!(proving_of(reply).is_err());
+        }
+    }
+
+    #[test]
+    fn coin_updates_keep_the_first_page_and_only_report_real_changes() {
+        let mut public = Public::default();
+        let coin = |token, reserve| BridgeUi::Coin {
+            token,
+            reserve,
+            contract: [0x80; 20],
+            decimals: 18,
+            places: 8,
+            locked: 0,
+        };
+        for id in (0..=MAX_COINS as u32).rev() {
+            assert!(public.take(&coin(id, 10)));
+        }
+        assert_eq!(public.coins.len(), MAX_COINS);
+        assert_eq!(public.coins.last().unwrap().token, MAX_COINS as u32 - 1);
+        assert!(!public.take(&coin(MAX_COINS as u32, 99)));
+        assert!(!public.take(&coin(0, 10)));
+        assert!(public.take(&coin(0, 11)));
+        assert_eq!(public.coins[0].reserve, 11);
+    }
+
+    #[test]
+    fn credits_ignore_other_owners_duplicates_and_rows_older_than_the_window() {
+        let mut mine = Mine::default();
+        let alice = psibase::account!("alice");
+        let credit = |id, amount| BridgeUi::Credited {
+            owner: alice,
+            id,
+            token: 1,
+            amount,
+            credited: amount,
+            fee: 0,
+            bounty: 0,
+            publisher: alice,
+            block: [0x80; 32],
+            time: 0,
+        };
+        assert!(!mine.take(psibase::account!("bob"), &credit(0, 10)));
+        for id in 0..=MAX_ROWS as u64 {
+            assert!(mine.take(alice, &credit(id, 10)));
+        }
+        assert_eq!(mine.deposits.len(), MAX_ROWS);
+        assert_eq!(mine.deposits.last().unwrap().id, 1);
+        assert!(!mine.take(alice, &credit(0, 10)));
+        assert!(!mine.take(alice, &credit(1, 20)));
+        assert_eq!(mine.deposits.last().unwrap().credited, 10);
     }
 }

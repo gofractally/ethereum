@@ -3,12 +3,12 @@ use super::*;
 use serde_json::{json, Value};
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
-        "../../../eth-relay/core/fixtures/relay-fixture.json"
+        "../../ethrelay-core/fixtures/relay-fixture.json"
     ))
     .unwrap()
 }
-fn fact(f: &Value, name: &str) -> String {
-    serde_json::to_string(&f["proofs"][name]["fact"]).unwrap()
+fn fact(f: &Value, name: &str) -> eth::Fact {
+    serde_json::from_value(f["proofs"][name]["fact"].clone()).unwrap()
 }
 fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTrace {
     let mut trx = Transaction {
@@ -18,13 +18,16 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
     let mut witnesses = vec![];
     for p in proofs {
         trx.claims.push(Claim {
-            service: ethrelay::validator(),
+            verifier: chain
+                .code_hash_of(ethrelay::validator())
+                .expect("missing relay validator"),
             rawData: eth::bytes::<32>(p["claim"].as_str().unwrap())
                 .unwrap()
                 .to_vec()
                 .into(),
         });
-        witnesses.push(serde_json::to_vec(&p["witness"]).unwrap().into());
+        let witness: eth::Witness = serde_json::from_value(p["witness"].clone()).unwrap();
+        witnesses.push(witness.proof().unwrap().into());
     }
     // Distinct transactions must reach the application's permanent replay guards.
     // Reusing the same TAPOS would only exercise Transact's duplicate cache.
@@ -65,11 +68,8 @@ fn at(chain: &Chain, slot: u64) {
 fn boot(chain: &Chain, f: &Value) -> Result<(), Error> {
     at(chain, 9001);
     let action = ethrelay::Wrapper::pack_from(ethrelay::SERVICE).init(
-        serde_json::to_string(&f["network"]).unwrap(),
-        f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
-            .as_str()
-            .unwrap()
-            .into(),
+        serde_json::from_value(f["network"].clone()).unwrap(),
+        bytes32(&f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]),
         fact(f, "bootstrap"),
         32,
         57344,
@@ -84,11 +84,8 @@ fn proof_rejection_and_objective_commitment_binding(chain: Chain) -> Result<(), 
     at(&chain, 9001);
     let init = || {
         ethrelay::Wrapper::pack_from(ethrelay::SERVICE).init(
-            serde_json::to_string(&f["network"]).unwrap(),
-            f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
-                .as_str()
-                .unwrap()
-                .into(),
+            serde_json::from_value(f["network"].clone()).unwrap(),
+            bytes32(&f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]),
             fact(&f, "bootstrap"),
             32,
             57344,
@@ -219,7 +216,7 @@ fn set_up(chain: &Chain, f: &Value) -> Result<Vec<AccountNumber>, Error> {
         chain.new_account(user)?;
     }
     signing::Wrapper::push_from(chain, signing::SERVICE)
-        .init("11".repeat(32), providers.clone())
+        .init([0x11; 32], providers.clone())
         .get()?;
     let keys = Wrapper::push_from(chain, SERVICE)
         .requestKeys(providers.clone())
@@ -243,11 +240,8 @@ fn bytes32(value: &Value) -> Hash {
     eth::bytes::<32>(value.as_str().unwrap()).unwrap()
 }
 /// The hash of the Ethereum block the fixture's evidence `name` is in.
-fn block(f: &Value, name: &str) -> String {
-    f["evm"][name]["block"]["hash"]
-        .as_str()
-        .unwrap()
-        .to_string()
+fn block(f: &Value, name: &str) -> Hash {
+    bytes32(&f["evm"][name]["block"]["hash"])
 }
 /// An action pushed with the proof of the fixture's evidence `name`.
 fn proved(chain: &Chain, action: Action, f: &Value, name: &str) -> TransactionTrace {
@@ -409,7 +403,10 @@ fn sign_and_gather(
     )
     .unwrap();
     signing::Wrapper::push_from(chain, providers[i])
-        .publishSig(b.signing_requests[i], sig)
+        .publishSig(
+            b.signing_requests[i],
+            signing_core::signature_bytes(&sig).unwrap(),
+        )
         .get()?;
     Wrapper::push_from(chain, account!("publisher"))
         .gather(batch, i as u8)
@@ -417,14 +414,59 @@ fn sign_and_gather(
     Ok(())
 }
 
-/// A GraphQL query of the bridge's query service on `host`'s host, with
-/// `token` (a session) or with none: the door the bridge's client plugin
-/// asks at (query/src/graphql.rs).
-fn ask(chain: &Chain, host: AccountNumber, token: Option<&str>, query: &str) -> Value {
+/// Exercise the application plugin's exact binary query and response.
+fn prepared(chain: &Chain, token: Option<&str>, body: Result<Vec<u8>, &'static str>) -> Vec<u8> {
     settle(chain);
-    chain
-        .graphql_auth(host, query, token.unwrap_or(""))
-        .expect("a GraphQL reply")
+    let reply = chain
+        .post_auth(
+            SERVICE,
+            "/pql",
+            HttpBody {
+                contentType: "application/octet-stream".into(),
+                body: body.expect("prepare the query"),
+            },
+            token.unwrap_or(""),
+        )
+        .expect("PQL reply");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.contentType, "application/octet-stream");
+    reply.body
+}
+
+/// The ad-hoc projections in the service tests have expected JSON fixtures.
+/// Compile those locally against the real schema. HTTP only carries bytes.
+fn inspect(chain: &Chain, host: AccountNumber, token: &str, prefix: &str, query: &str) -> Value {
+    use psio::graphql::service::{Client, Post};
+    settle(chain);
+    let answer = Client::plain_json()
+        .graphql::<String>(
+            query,
+            &Default::default(),
+            Some(&psibase::schema_handlers()),
+            |request| {
+                let reply = match request {
+                    Post::Schema => chain.get_auth(host, &format!("{prefix}/pql-schema"), token),
+                    Post::Query(data) => chain.post_auth(
+                        host,
+                        &format!("{prefix}/pql"),
+                        HttpBody {
+                            contentType: "application/octet-stream".into(),
+                            body: data.to_vec(),
+                        },
+                        token,
+                    ),
+                }
+                .map_err(|e| e.to_string())?;
+                assert_eq!(reply.status, 200);
+                Ok(reply.body)
+            },
+        )
+        .expect("PQL fixture query");
+    serde_json::from_str(&answer).expect("read the projected fixture")
+}
+
+fn ask(chain: &Chain, host: AccountNumber, token: Option<&str>, query: &str) -> Value {
+    inspect(chain, host, token.unwrap_or(""), "", query)
 }
 /// WHAT THE RELAY HOLDS, AS THE BRIDGE'S QUERY SERVICE SAYS IT (`relay`): a
 /// person's own proof of finality is made to agree with it on their
@@ -445,7 +487,7 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
             chain,
             SERVICE,
             None,
-            "{ relay { network period current next slot root } }",
+            "{ relay { network { genesisRoot genesisTime forks { epoch version layout } } period current next slot root } }",
         );
         assert!(!refused(&reply), "{reply}");
         reply["data"]["relay"].clone()
@@ -454,11 +496,16 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
     boot(&chain, &f)?;
     let checkpoint = &f["proofs"]["bootstrap"]["fact"]["fact"];
     let relay = said(&chain);
-    // (The very text the relay keeps: the same network, and the hash of
-    // it is the one every fact of this network carries.)
-    let network: eth::Network = serde_json::from_str(relay["network"].as_str().unwrap()).unwrap();
-    assert_eq!(serde_json::to_value(&network).unwrap(), f["network"]);
-    assert_eq!(json!(network.root()), checkpoint["network"]);
+    let network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
+    assert_eq!(
+        hex_of(&relay["network"]["genesisRoot"]),
+        eth::hex(network.genesis_root)
+    );
+    assert_eq!(
+        number(&relay["network"]["genesisTime"]),
+        network.genesis_time
+    );
+    assert_eq!(json!(eth::hex(network.root())), checkpoint["network"]);
     assert_eq!(
         (number(&relay["period"]), number(&relay["slot"])),
         (9000 / eth::PERIOD, 9000)
@@ -483,22 +530,27 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
     assert_eq!(json!(hex_of(&relay["current"])), checkpoint["committee"]);
     assert_eq!(json!(hex_of(&relay["next"])), update["next_committee"]);
     assert_ne!(relay["next"], relay["current"]);
-    // The client plugin's own text of this question and its own reading of
-    // the answer say the same (a field renamed here alone fails here).
-    let reply = ask(&chain, SERVICE, None, &plugin::proving_query(&[7, 8]));
-    assert_eq!(
-        plugin::credited_of(&reply.to_string()),
-        Ok(vec![false, false]),
-        "{reply}"
-    );
-    let held = plugin::relay_of(&reply.to_string())
-        .unwrap_or_else(|e| panic!("{e}: {reply}"))
-        .expect("the relay is set up");
-    assert_eq!(json!(held.network), relay["network"]);
+    // Check the exact bytes published by the query service before using
+    // the same compiled requests and typed response decoder as the plugin.
+    let schema = chain.get(SERVICE, "/pql-schema")?;
+    assert_eq!(schema.status, 200);
+    plugin::check_schema(&schema.body);
+    let reply = prepared(&chain, None, plugin::proving_query(&[7, 8]));
+    let (credited, held) = plugin::proving_of(&reply).unwrap();
+    assert_eq!(credited, [false, false]);
+    let held = held.expect("the relay is set up");
+    assert_eq!(held.network.genesis_root, network.genesis_root);
+    assert_eq!(held.network.genesis_time, network.genesis_time);
+    assert_eq!(held.network.forks.len(), network.forks.len());
+    for (actual, expected) in held.network.forks.iter().zip(&network.forks) {
+        assert_eq!(actual.epoch, expected.epoch);
+        assert_eq!(actual.version, expected.version);
+        assert_eq!(actual.layout, expected.layout);
+    }
     assert_eq!((held.period, held.slot), (9000 / eth::PERIOD, 9010));
-    assert_eq!(held.current, hex_of(&relay["current"]));
-    assert_eq!(held.next, Some(hex_of(&relay["next"])));
-    assert_eq!(held.root, hex_of(&relay["root"]));
+    assert_eq!(eth::hex(held.current), hex_of(&relay["current"]));
+    assert_eq!(held.next.map(eth::hex), Some(hex_of(&relay["next"])));
+    assert_eq!(eth::hex(held.root), hex_of(&relay["root"]));
     Ok(())
 }
 /// The time of the block being built (seconds since 1970): what an action
@@ -549,23 +601,9 @@ fn hex_of(value: &Value) -> String {
 fn text(value: &Value) -> String {
     value.as_str().expect("a text").to_string()
 }
-/// The same query asked from another app's page, through the node
-/// (`https://<app>/proxy/eth/graphql`), with that app's session.
+/// The same binary query through another app with that app's session.
 fn ask_through(chain: &Chain, app: AccountNumber, token: &str, query: &str) -> Value {
-    let body = HttpBody::graphql(query);
-    settle(chain);
-    chain
-        .http(&HttpRequest {
-            host: format!("{app}.psibase.io"),
-            method: "POST".into(),
-            target: "/proxy/eth/graphql".into(),
-            contentType: body.contentType,
-            body: body.body,
-            headers: vec![HttpHeader::new("Authorization", &format!("Bearer {token}"))],
-        })
-        .expect("a reply")
-        .json()
-        .expect("a GraphQL reply")
+    inspect(chain, app, token, "/proxy/eth", query)
 }
 
 /// What the client plugin asks the query service, how it reads it, and
@@ -573,7 +611,7 @@ fn ask_through(chain: &Chain, app: AccountNumber, token: &str, query: &str) -> V
 /// test below asks the real query service with them, and applies the
 /// events the service really emitted with them.
 #[allow(dead_code)]
-#[path = "../../client-plugin/src/queries.rs"]
+#[path = "../../ethereum-client-plugin/src/queries.rs"]
 mod plugin;
 
 /// ONE THING THE SCENARIO DID that the bridge says something of.
@@ -729,7 +767,7 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
             (alice, token, amount, amount - fee, fee, bounty, publisher),
             "{name}"
         );
-        assert_eq!(eth::hex(row.block), block(f, name));
+        assert_eq!(row.block, block(f, name));
         let row = coin_row(chain, token);
         assert_eq!(
             (row.reserve, row.liability, row.locked),
@@ -1056,12 +1094,9 @@ fn batch_said(chain: &Chain, nonce: u64) -> Said {
     let mut gathered = 0u8;
     let mut ready: Vec<(EthAddress, [u8; 65])> = vec![];
     for (i, signature) in b.signatures.iter().enumerate() {
-        if !signature.is_empty() {
+        if let Some(bytes) = signature {
             gathered |= 1 << i;
-            ready.push((
-                signers[i],
-                signature.as_slice().try_into().expect("65 bytes"),
-            ));
+            ready.push((signers[i], *bytes));
         }
     }
     // Two of them, in the order the vault asks for: by the signer's address.
@@ -1419,17 +1454,11 @@ struct Client {
 /// read as the plugin reads them.
 fn read_as(chain: &Chain, account: AccountNumber) -> (plugin::Public, plugin::Mine) {
     let session = chain.login(account, SERVICE).expect("a session");
-    let public = ask(chain, SERVICE, Some(&session), plugin::PUBLIC_QUERY);
-    let mine = ask(
-        chain,
-        SERVICE,
-        Some(&session),
-        &plugin::mine_query(&account.to_string()),
-    );
+    let public = prepared(chain, Some(&session), plugin::public_query());
+    let mine = prepared(chain, Some(&session), plugin::mine_query(account));
     (
-        plugin::public_of(&public.to_string())
-            .unwrap_or_else(|e| panic!("{account}: {e}: {public}")),
-        plugin::mine_of(&mine.to_string()).unwrap_or_else(|e| panic!("{account}: {e}: {mine}")),
+        plugin::public_of(&public).unwrap_or_else(|e| panic!("{account}: {e}")),
+        plugin::mine_of(&mine).unwrap_or_else(|e| panic!("{account}: {e}")),
     )
 }
 
@@ -1518,10 +1547,8 @@ fn a_client_that_folds_the_events_it_is_sent_holds_what_a_new_client_reads(
         // read for it, and no request is known to it.
         let held = &clients[3].public;
         for batch in &held.batches {
-            let reply = ask(&chain, SERVICE, None, &plugin::batch_query(batch.nonce));
-            let detail = plugin::batch_of(&reply.to_string())
-                .unwrap()
-                .expect("the batch");
+            let reply = prepared(&chain, None, plugin::batch_query(batch.nonce));
+            let detail = plugin::batch_of(&reply).unwrap().expect("the batch");
             assert_eq!(&detail.batch, batch, "{step:?}");
             let call = if batch.ready() {
                 let payments: Vec<bridge::Payment> = batch
@@ -1529,27 +1556,19 @@ fn a_client_that_folds_the_events_it_is_sent_holds_what_a_new_client_reads(
                     .iter()
                     .map(|p| bridge::Payment {
                         request: 0,
-                        coin: eth::bytes::<20>(
-                            &held
-                                .coins
-                                .iter()
-                                .find(|coin| coin.token == p.token)
-                                .expect("its coin is held")
-                                .contract,
-                        )
-                        .unwrap(),
-                        receiver: eth::bytes::<20>(&p.receiver).unwrap(),
+                        coin: held
+                            .coins
+                            .iter()
+                            .find(|coin| coin.token == p.token)
+                            .expect("its coin is held")
+                            .contract,
+                        receiver: p.receiver,
                         units: p.units,
                     })
                     .collect();
-                let signatures: Vec<[u8; 65]> = batch
-                    .signatures
-                    .iter()
-                    .map(|signature| eth::bytes::<65>(signature).unwrap())
-                    .collect();
-                eth::hex(bridge::calldata(batch.nonce, &payments, &signatures).unwrap())
+                bridge::calldata(batch.nonce, &payments, &batch.signatures).unwrap()
             } else {
-                String::new()
+                Vec::new()
             };
             assert_eq!(detail.call, call, "{step:?}: batch {}", batch.nonce);
         }
@@ -2249,22 +2268,24 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
             .is_some_and(|e| e.contains("For the bridge's query service")));
     }
     // Nobody may call the query service's handler but the node.
-    assert!(
-        ethbridge_pkg::ethbridge_query::Wrapper::push_from(chain, alicesmith)
-            .serveSys(
-                HttpRequest {
-                    method: "POST".into(),
-                    target: "/pql".into(),
-                    host: "eth.psibase.io".into(),
-                    ..Default::default()
-                },
-                None,
-                Some(alicesmith),
-            )
-            .trace
-            .error
-            .is_some()
-    );
+    let denied = Action {
+        sender: alicesmith,
+        service: AccountNumber::from_exact("eth+1").unwrap(),
+        method: MethodNumber::from("serveSys"),
+        rawData: psio::to_pssz(&(
+            HttpRequest {
+                method: "POST".into(),
+                target: "/pql".into(),
+                host: "eth.psibase.io".into(),
+                ..Default::default()
+            },
+            None::<i32>,
+            Some(alicesmith),
+        )),
+    };
+    assert!(push(chain, vec![denied], &[])
+        .error_text()
+        .is_some_and(|e| e.contains("Native HTTP server required")));
     Ok(())
 }
 
@@ -2502,28 +2523,28 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
     let on = |action: Action, name: &str| proved(&chain, action, &f, name);
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).register(block_2.clone(), fact(&f, "deposit")),
+            Wrapper::pack_from(publisher).register(block_2, fact(&f, "deposit")),
             "deposit",
         ),
         "Wrong vault event",
     );
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).register(block_1.clone(), fact(&f, "config")),
+            Wrapper::pack_from(publisher).register(block_1, fact(&f, "config")),
             "config",
         ),
         "Wrong vault event",
     );
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).register(block_2.clone(), fact(&f, "registered_coin")),
+            Wrapper::pack_from(publisher).register(block_2, fact(&f, "registered_coin")),
             "registered_coin",
         ),
         "Receipt does not belong to authenticated Ethereum block",
     );
     // (Without the proof the evidence is nobody's claim.)
     assert!(Wrapper::push_from(&chain, publisher)
-        .register(block_1.clone(), fact(&f, "registered_coin"))
+        .register(block_1, fact(&f, "registered_coin"))
         .trace
         .error
         .is_some());
@@ -2542,20 +2563,20 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
     // block; once.
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).deposit(block_1.clone(), fact(&f, "registered_coin")),
+            Wrapper::pack_from(publisher).deposit(block_1, fact(&f, "registered_coin")),
             "registered_coin",
         ),
         "Wrong vault event",
     );
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).deposit(block_1.clone(), fact(&f, "deposit_coin")),
+            Wrapper::pack_from(publisher).deposit(block_1, fact(&f, "deposit_coin")),
             "deposit_coin",
         ),
         "Receipt does not belong to authenticated Ethereum block",
     );
     assert!(Wrapper::push_from(&chain, publisher)
-        .deposit(block_2.clone(), fact(&f, "deposit_coin"))
+        .deposit(block_2, fact(&f, "deposit_coin"))
         .trace
         .error
         .is_some());
@@ -2657,7 +2678,7 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
     // right proof in the wrong block.)
     refused_with(
         &on(
-            Wrapper::pack_from(publisher).complete(0, block_2.clone(), fact(&f, "deposit")),
+            Wrapper::pack_from(publisher).complete(0, block_2, fact(&f, "deposit")),
             "deposit",
         ),
         "Wrong vault event",
@@ -2960,8 +2981,8 @@ fn each_new_record_of_history_removes_two_expired_of_its_kind_oldest_first(
                 payments: vec![],
                 payments_hash: [0; 32],
                 digest: [0; 32],
-                signing_requests: vec![],
-                signatures: vec![vec![]; 3],
+                signing_requests: [0; 3],
+                signatures: [None; 3],
                 status: ui::batch_status::SETTLED,
                 block: [0; 32],
                 made: 1,
@@ -3215,16 +3236,8 @@ fn past_548_days_history_is_removed_and_what_is_open_and_the_guard_stay(
     // What she holds was not touched: what was credited is hers, and the
     // deposits a new reader is answered are none.
     let session = chain.login(alice, SERVICE)?;
-    let mine = plugin::mine_of(
-        &ask(
-            &chain,
-            SERVICE,
-            Some(&session),
-            &plugin::mine_query("alicesmith"),
-        )
-        .to_string(),
-    )
-    .unwrap();
+    let mine =
+        plugin::mine_of(&prepared(&chain, Some(&session), plugin::mine_query(alice))).unwrap();
     assert_eq!(mine.held, 999_000 - 801_000 - 2000);
     assert!(mine.deposits.is_empty());
     assert_eq!(

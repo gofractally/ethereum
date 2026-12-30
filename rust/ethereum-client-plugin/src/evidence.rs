@@ -24,16 +24,19 @@
 //! WHAT IS NOT CHECKED HERE: THE COMMITTEE'S SIGNATURE (BLS, which is not
 //! linked into the plugin). It is checked on the chain, by the relay's
 //! validator (`ethrelay+255`), before the transaction that carries it
-//! runs. So [`checked`] is `ethrelay_core::Witness::check` LESS THE
+//! runs. So [`update_fact`] is `ethrelay_core::Witness::check` LESS THE
 //! SIGNATURE: that function itself exists only with the validator's `bls`
 //! feature, which this crate's tests turn on to hold the two together
 //! (`tests/evidence.rs`).
-use crate::trie;
+use crate::{logic, trie};
+use std::rc::Rc;
+use ethrelay_core::{wire, Hash};
+pub type Step = Rc<logic::Proof>;
 use ethrelay_core::{
-    branch, bytes, ensure, execution_header, hex, keccak, Committee, ExecutionFact, Fact, Network,
-    ReceiptFact, ReceiptProof, Update, UpdateFact, Witness, PERIOD,
+    branch, bytes, ensure, header_bytes, hex, keccak, Committee, ExecutionFact, Fact, Network,
+    ReceiptFact, Update, UpdateFact, Witness, PERIOD,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// How the relayer makes a witness of what a beacon node and an execution
 /// node answer: THE RELAYER'S OWN FILE, read in here, so that a person's
@@ -46,7 +49,7 @@ pub type Said<T> = std::result::Result<T, String>;
 
 /// The most headers one proof walks back from a block the relay holds, or
 /// that finality proves, to the deposit's block (what `prove` takes at
-/// once, less the update and the receipt: `logic::MAX_STEPS`).
+/// once, less the update and the receipt: `api::MAX_STEPS`).
 pub const MAX_HEADERS: u64 = 128;
 /// The most sync-committee periods a beacon node's newest finality may be
 /// after the relay's: a relay's window of trust is seven periods at most
@@ -99,7 +102,7 @@ pub fn update_fact(update: &Update) -> Said<UpdateFact> {
                 attested.next_committee(),
                 bytes(&update.attested.state_root)?,
             )?;
-            Some(hex(root))
+            Some(root)
         }
         None => {
             ensure(
@@ -112,41 +115,22 @@ pub fn update_fact(update: &Update) -> Said<UpdateFact> {
     let _: [u8; 96] = bytes(&update.signature)?;
     Ok(UpdateFact {
         network: update.network.root(),
-        committee: hex(committee),
+        committee,
         attested_slot: update.attested.slot,
         signature_slot: update.signature_slot,
         finalized_slot: update.finalized.slot,
-        finalized_root: hex(update.finalized.root()?),
+        finalized_root: update.finalized.root()?,
         next_committee: next,
         execution: update.execution.check(&update.finalized, finalized)?,
     })
 }
 
-/// A witness a person publishes, checked as the relay's validator checks
-/// it (less a finality update's signature: see this file's first page),
-/// and the fact it proves. A witness that sets the bridge up is its
-/// operator's, and is not checked here.
-pub fn checked(witness: &Witness) -> Said<Fact> {
-    match witness {
-        Witness::Update(update) => Ok(Fact::Update(update_fact(update)?)),
-        Witness::Header(header) => Ok(Fact::Header(execution_header(header)?)),
-        Witness::Receipt(proof) => Ok(Fact::Receipt(proof.check()?)),
-        Witness::Bootstrap(_) | Witness::Account(_) => {
-            Err("this proof sets the bridge up: it is its operator's to publish".to_string())
-        }
-    }
-}
-
-/// One step as `prove` takes it: the witness, THE FACT ITS CHECK GAVE
-/// (never a fact that came from anywhere else), and what names them: for
-/// a header the block it is the parent of, for a receipt its block.
-/// `Err`: the witness does not hold, and no step is made of it.
-pub fn step(witness: Witness, block: Option<&str>, child: Option<&str>) -> Said<Value> {
-    let fact = checked(&witness)?;
-    // (Its size: a witness that passes its check is within what the
-    // validator reads, each of its parts being bounded by that check; and
-    // `logic::proof` holds every proof to that bound before one is sent.)
-    Ok(json!({ "fact": fact, "witness": witness, "block": block, "batch": null, "child": child }))
+/// The four RPC inputs are converted to structured values at their boundary.
+/// Cache only the final bytes, which are also used to size the transaction.
+fn step(fact: Fact, proof: Vec<u8>, block: Option<Hash>, child: Option<Hash>) -> Said<Step> {
+    logic::packed_step(fact, proof, block, None, child, None)
+        .map(Rc::new)
+        .map_err(|e| e.text().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -163,11 +147,11 @@ pub struct Relay {
     pub period: u64,
     /// The root of that period's committee, and of the next one's where
     /// the relay has been shown it.
-    pub current: String,
-    pub next: Option<String>,
+    pub current: Hash,
+    pub next: Option<Hash>,
     /// The finalized beacon block it holds: its slot and its root.
     pub slot: u64,
-    pub root: String,
+    pub root: Hash,
 }
 
 impl Relay {
@@ -209,7 +193,7 @@ impl Relay {
                 (Some(held), Some(said)) if held != said => {
                     return Err("it names another next committee than the relay holds: publishing it would stop the relay".to_string())
                 }
-                (None, Some(said)) => now.next = Some(said.clone()),
+                (None, Some(said)) => now.next = Some(*said),
                 _ => {}
             }
         }
@@ -220,11 +204,11 @@ impl Relay {
                 .ok_or("the relay does not hold the next committee yet")?;
             now.period = finalized;
             if attested == finalized {
-                now.next = fact.next_committee.clone();
+                now.next = fact.next_committee;
             }
         }
         now.slot = fact.finalized_slot;
-        now.root = fact.finalized_root.clone();
+        now.root = fact.finalized_root;
         Ok(now)
     }
 }
@@ -303,16 +287,14 @@ pub fn update(
 /// A block's header as an Ethereum node answered it (`eth_getBlockByNumber`
 /// or `ByHash`: its `result`), ONLY IF IT IS THE BLOCK `hash` NAMES: the
 /// header is encoded here and hashed, and the node's own `hash` member is
-/// not read. Answers the header (hex of its RLP, as a witness carries it)
-/// and what it says.
-pub fn header(block: &Value, hash: &str) -> Said<(String, ExecutionFact)> {
-    let encoded = hex(worded(witness::header_rlp(block))?);
-    let fact = execution_header(&encoded)?;
-    let wanted = hash.strip_prefix("0x").unwrap_or(hash);
-    if !fact.block_hash.eq_ignore_ascii_case(wanted) {
+/// not read. Keep the encoded RLP bytes for the witness.
+pub fn header(block: &Value, hash: &Hash) -> Said<(Vec<u8>, ExecutionFact)> {
+    let encoded = worded(witness::header_rlp(block))?;
+    let fact = header_bytes(&encoded)?;
+    if &fact.block_hash != hash {
         return Err(format!(
-            "the header the Ethereum node answered for block {} does not hash to {wanted}: it is another block, or altered",
-            fact.block_number
+            "the header the Ethereum node answered for block {} does not hash to {}: it is another block, or altered",
+            fact.block_number, hex(hash)
         ));
     }
     Ok((encoded, fact))
@@ -405,20 +387,20 @@ pub struct Deposit {
 /// What log `index` of a receipt says, as the relay's fact has it. The
 /// receipt's root is its block's, as the node said it: nothing is proven
 /// yet.
-fn log_fact(receipt: &Value, root: &str, place: u64, index: usize) -> Option<ReceiptFact> {
+fn log_fact(receipt: &Value, index: usize) -> Option<ReceiptFact> {
     let log = receipt.get("logs")?.as_array()?.get(index)?;
     Some(ReceiptFact {
-        receipts_root: root.to_string(),
-        transaction_index: place,
+        receipts_root: [0;32],
+        transaction_index: 0,
         log_index: index as u32,
-        address: hex(crate::evm::data(log.get("address")?)?),
+        address: crate::evm::fixed_data(log.get("address")?)?,
         topics: log
             .get("topics")?
             .as_array()?
             .iter()
-            .map(|topic| crate::evm::data(topic).map(hex))
+            .map(crate::evm::fixed_data)
             .collect::<Option<_>>()?,
-        data: hex(crate::evm::data(log.get("data")?)?),
+        data: crate::evm::data(log.get("data")?)?,
     })
 }
 
@@ -435,7 +417,7 @@ pub fn deposits(receipt: &Value, vault: &[u8; 20]) -> Vec<Deposit> {
         .map_or(0, Vec::len);
     (0..count)
         .filter_map(|index| {
-            let fact = log_fact(receipt, "", 0, index)?;
+            let fact = log_fact(receipt, index)?;
             let deposited = ethbridge_core::deposit(&fact, vault).ok()?;
             Some(Deposit {
                 log: index as u32,
@@ -459,35 +441,38 @@ pub fn deposits(receipt: &Value, vault: &[u8; 20]) -> Vec<Deposit> {
 pub fn receipt_steps(
     receipts: &[Value],
     place: usize,
-    receipts_root: &str,
-    block: &str,
+    receipts_root: &Hash,
+    block: &Hash,
     deposits: &[Deposit],
     vault: &[u8; 20],
-) -> Said<Vec<Value>> {
+) -> Said<Vec<Step>> {
     let items = receipts
         .iter()
         .map(receipt_item)
         .collect::<Said<Vec<_>>>()?;
     let built = trie::list(&items, Some(place), keccak);
-    let root = hex(built.root);
-    if !root.eq_ignore_ascii_case(receipts_root) {
+    if &built.root != receipts_root {
         return Err(format!(
-            "the receipts the Ethereum node answered are not this block's: their root is {root}, and the block's header names {receipts_root}"
+            "the receipts the Ethereum node answered are not this block's: their root is {}, and the block's header names {}", hex(built.root), hex(receipts_root)
         ));
     }
     if place >= receipts.len() {
         return Err("the block has no receipt at the transaction's place".to_string());
     }
-    let nodes: Vec<String> = built.nodes.iter().map(hex).collect();
+    let mut witness = wire::Proof::Receipt(wire::Log {
+        root: built.root,
+        transaction: place as u64,
+        log: 0,
+        nodes: built.nodes,
+    });
     let mut steps = Vec::with_capacity(deposits.len());
     for deposit in deposits {
-        let proof = ReceiptProof {
-            receipts_root: root.clone(),
-            transaction_index: place as u64,
-            log_index: deposit.log,
-            nodes: nodes.clone(),
-        };
-        let fact = proof.check().map_err(|why| {
+        // Reuse the same raw node list for every log of this transaction.
+        let wire::Proof::Receipt(log) = &mut witness else { unreachable!() };
+        log.log = deposit.log;
+        let fact = ethrelay_core::receipt_bytes(
+            log.root, log.transaction, log.log, log.nodes.iter().map(Vec::as_slice),
+        ).map_err(|why| {
             format!("the receipt's proof is not one the relay's validator takes: {why}")
         })?;
         let proven = ethbridge_core::deposit(&fact, vault)
@@ -497,18 +482,18 @@ pub fn receipt_steps(
         {
             return Err("what is proven is another deposit than the one shown".to_string());
         }
-        steps.push(step(Witness::Receipt(proof), Some(block), None)?);
+        steps.push(step(Fact::Receipt(fact), psio::to_pssz(&witness), Some(*block), None)?);
     }
     Ok(steps)
 }
 
 /// A header's step: the parent of the block `child`, which the relay
 /// holds or a step before this one gives it.
-pub fn header_step(encoded: &str, child: &str) -> Said<Value> {
-    step(Witness::Header(encoded.to_string()), None, Some(child))
+pub fn header_step(encoded: Vec<u8>, fact: ExecutionFact, child: Hash) -> Said<Step> {
+    step(Fact::Header(fact), psio::to_pssz(&wire::Proof::Header(encoded)), None, Some(child))
 }
 
-/// A finality update's step.
-pub fn update_step(update: Update) -> Said<Value> {
-    step(Witness::Update(update), None, None)
+/// The finality check already computed the authenticated fact.
+pub fn update_step(update: Update, fact: UpdateFact) -> Said<Step> {
+    step(Fact::Update(fact), Witness::Update(update).proof()?, None, None)
 }
