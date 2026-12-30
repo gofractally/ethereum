@@ -4,6 +4,11 @@ version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+# The native test harness exercises the same CID-locked source as PsiDE.
+[lib]
+path = "../../libraries/ethrelay-core/src/lib.rs"
+
 [features]
 bls = []
 [dependencies]

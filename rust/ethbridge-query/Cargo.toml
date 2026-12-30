@@ -15,6 +15,6 @@ psibase_macros = "*"
 psibase_service = "*"
 serde = "*"
 ethbridge = { path = "../ethbridge" }
-ethrelay = { path = "../ethrelay" }
-ethrelay-core = { path = "../ethrelay-core" }
-signing = { path = "../signing" }
+ethrelay = { path = "../../libraries/ethrelay" }
+ethrelay-core = { path = "../../libraries/ethrelay-core" }
+signing = { path = "../../libraries/signing" }

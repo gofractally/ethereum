@@ -4,7 +4,7 @@
 mod wallet {
     psio_pql_macros::pql_query! {
         pub mod said,
-        schema = "../local-tokens-client-api/schema.bin",
+        schema = "../../libraries/tokens-client-api/schema.bin",
         query = "query($tokens: [Int!]!) { heldBy(tokens: $tokens) { rows { tokenId kind tag amount } more } tokens(ids: $tokens) { id name label } }",
     }
 }
@@ -12,7 +12,7 @@ mod wallet {
 mod relay {
     psio_pql_macros::pql_query! {
         pub mod state,
-        schema = "../ethrelay-client-api/schema.bin",
+        schema = "../../libraries/ethrelay-client-api/schema.bin",
         query = "{ relay { ready network slot root time period kept capacity staleAt expiresAt paused reason } headers { number hash } }",
     }
 }

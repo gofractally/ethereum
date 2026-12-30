@@ -39,7 +39,7 @@
 //! never removed, so a deposit is credited once however old it is.
 use ethbridge_core as bridge;
 use ethrelay_core as eth;
-use psibase::services::tokens::{self, Address, Wrapper as Tokens};
+use tokens_service::{self as tokens, Address, Wrapper as Tokens};
 use psibase::*;
 
 pub use bridge::ETH;

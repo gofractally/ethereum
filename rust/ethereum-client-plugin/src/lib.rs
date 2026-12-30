@@ -386,7 +386,7 @@ impl ApiHandler for Bridge {
         let transaction = host::open_transaction().await?;
         // (A decision of the user's may be awaited: no limit of this plugin's.)
         let wallet =
-            local_tokens_client_api::api::Proxy(Remote::new(local_tokens_client_api::SERVICE).timeout(0));
+            tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE).timeout(0));
         let missing = locked - held;
         // The wallet is ASKED to move what is missing from the user's own
         // balance into what this app holds for them. It decides on the
@@ -394,8 +394,8 @@ impl ApiHandler for Bridge {
         // plugin never builds a transfer. The amount is written with the
         // places of the coin's own token.
         let text = api::coin_text(missing, coin.places);
-        let from = local_tokens_client_api::Address::own(user.clone());
-        let to = local_tokens_client_api::Address {
+        let from = tokens_client_api::Address::own(user.clone());
+        let to = tokens_client_api::Address {
             trustee: api::SERVICE.to_string(),
             beneficiary: user.clone(),
             kind: ethbridge::HELD.value() as _,

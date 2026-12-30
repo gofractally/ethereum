@@ -1,7 +1,7 @@
 # Optional native rule tests. PsiDE compiles the application from app.toml.
 [workspace]
 resolver = "2"
-members = ["ethbridge-core", "ethrelay-core", "signing-core"]
+members = ["ethbridge-native", "ethrelay-core", "signing-core"]
 
 [workspace.package]
 version = "0.29.0"

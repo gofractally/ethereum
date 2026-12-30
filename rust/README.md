@@ -1,5 +1,10 @@
 # Native tests
 
+Start in a project materialized by `psidk deps fetch`. The source under
+`libraries/` is verified against `dependencies.lock`. The local Cargo
+workspace runs these same sources with the native dependencies in
+`rust/Cargo.lock`. Its vector fixtures and test harnesses stay in this repo.
+
 Run from the Ethereum repository root with Rust 1.100, Git and a C compiler.
 Point the runner at the PSIO crate in the checkout prepared by Psibase.
 
