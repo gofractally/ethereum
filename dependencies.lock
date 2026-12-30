@@ -267,6 +267,22 @@
       "locations": [
         "https://github.com/gofractally/tokens/tree/401e79922857133051b60d50185b1a0b97a85da0/libraries/tokens-service"
       ]
+    },
+    "ui/common": {
+      "publisher": "appstore",
+      "handle": "bafybeifreo4jxrxl2q6o23jntn4lpvqmd6ydmkzficsgtqmp23zfqf6s5q",
+      "revision": "95d6f9c7e2b23709c4a33c940067235d5c8cbd49",
+      "locations": [
+        "https://github.com/gofractally/appstore/tree/95d6f9c7e2b23709c4a33c940067235d5c8cbd49/ui/common"
+      ]
+    },
+    "ui/vendor": {
+      "publisher": "eth",
+      "handle": "bafybeify4zrnykncxgujje5burozrslocfuizq5rec64nbotrq3psw5mhu",
+      "revision": "c2bfde8ed2af76f59140fe6421dba89dee0d373f",
+      "locations": [
+        "https://github.com/gofractally/ethereum/tree/c2bfde8ed2af76f59140fe6421dba89dee0d373f/ui/vendor"
+      ]
     }
   }
 }

@@ -32,6 +32,6 @@ Make changes and run the tests in this repository. A platform release selects a 
 
 ## Local checks
 
-From this directory, run `tools/check-native.sh "$PSIBASE/external/psio/rust/psio"` with the PSIO checkout described in [the native test instructions](rust/README.md). Use PsiDE for the complete service, plugin and web build.
+Follow the [native test instructions](rust/README.md) to stage a temporary Cargo workspace with the pinned libraries and run its bridge, relay and signing tests. Use PsiDE for the complete service, plugin and web build.
 
 For a private-chain rehearsal, install the corresponding block relay and the `signhash` contract before the bridge. Signing providers, finality checkpoints and an external node require separate setup. A successful browser test only exercises simulated network replies. Do not use production keys or assets on a TestUsers chain.
