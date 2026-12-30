@@ -16,9 +16,9 @@
 //! validator, [`VALIDATOR`]; a client's host lets only the relay's own
 //! plugin name that account in a transaction's evidence. So an app whose
 //! action needs such a proof (the Ethereum bridge's `relay`, `deposit`,
-//! `complete`) opens its transaction, adds its own action, and hands the
-//! transaction to this plugin, which attaches the proof and adds no
-//! action. Nothing here sends a transaction of the relay's own.
+//! `complete`) opens its transaction, adds its own action and asks this
+//! plugin to attach the proof. This plugin adds no action and sends no
+//! transaction of the relay's own.
 
 use psibase_client_plugin::interface;
 use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -119,20 +119,19 @@ interface! {
         /// or another app's plugin; what it answers is public.
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
 
-        /// ATTACHES THE PROOF OF A FACT to a transaction ANOTHER app's
-        /// plugin opened and handed over (`tx`: its handle), for the
-        /// relay's validator ([`VALIDATOR`]) to check before any action
-        /// of that transaction runs. `fact`: the fact as the relay's
-        /// JSON, which the caller's own action carries too; `witness`:
-        /// its proof as the relay's JSON, at most the relay's bound on a
-        /// witness. NO ACTION IS ADDED and nobody is asked: evidence says
-        /// only that a fact holds, and the chain checks it. A fact and a
+        /// ATTACHES THE PROOF OF A FACT to the caller's open
+        /// transaction, for the relay's validator ([`VALIDATOR`]) to
+        /// check before any action of that transaction runs. `fact`: the
+        /// fact as the relay's JSON, which the caller's action also
+        /// carries. `witness`: its proof as the relay's JSON, within
+        /// the relay's witness size limit. The relay adds no action.
+        /// The chain checks that the fact holds. A fact and a
         /// witness that are not the relay's, or not of one kind, are
         /// refused before anything is attached. Answers the claim that
         /// was attached (32 bytes: the fact's commitment), which is what
-        /// the caller's action will look for. ANYBODY'S TO CALL: the host
-        /// takes the evidence only from a plugin that is serving a
-        /// request the transaction's opener made.
-        fn attach(tx: u64, fact: String, witness: Vec<u8>) -> Vec<u8>;
+        /// the caller's action will look for. The host selects the nearest
+        /// open transaction in the request chain. The call fails if no
+        /// caller opened a transaction.
+        fn attach(fact: String, witness: Vec<u8>) -> Vec<u8>;
     }
 }

@@ -16,8 +16,8 @@
 //! execution) is published by `prove`: one transaction of the bridge's
 //! action WITH ITS EVIDENCE, the claim checked by the relay's validator
 //! (`ethrelay+255`). The validator is the relay's, so THE RELAY'S PLUGIN
-//! ATTACHES THE EVIDENCE to the transaction this plugin opens and hands
-//! it (gofractally/psibase#2954): this plugin adds its own action and
+//! ATTACHES THE EVIDENCE to the transaction this plugin opens
+//! (gofractally/psibase#2954). This plugin adds its own action and
 //! submits. The plugin is handed the proof; it has no source of one.
 //!
 //! FOR THE BRIDGE it sends nothing to Ethereum: see
@@ -278,8 +278,8 @@ async fn publish(proof: logic::Proof) -> Result<host::Applied> {
 /// transaction carries is its caller's to keep within a host's bounds:
 /// `own::grouped`.) The evidence is for the relay's validator, and a host takes
 /// that account in evidence from the relay's own plugin and from no
-/// other: so this plugin opens the transaction, adds its action, hands
-/// the transaction to the relay's plugin with the fact and its proof,
+/// other. This plugin opens the transaction, adds its action, asks
+/// the relay's plugin to attach the fact and its proof,
 /// and submits. Evidence adds no action, so nobody is asked: every action
 /// is this app's own, asked for by this app's own view. The claim the
 /// relay's plugin attached is held to the one this plugin's action will
@@ -295,9 +295,7 @@ pub(crate) async fn publish_all(proofs: Vec<logic::Proof>) -> Result<host::Appli
             // the runtime's own limit: past it the transaction is dropped
             // below.)
             let relay = ethrelay_client_api::api::Proxy(Remote::new(live::RELAY));
-            let claim = relay
-                .attach(transaction.handle(), proof.fact, proof.proof)
-                .await?;
+            let claim = relay.attach(proof.fact, proof.proof).await?;
             if claim != proof.claim {
                 return Err(Error::new(
                     "the relay's plugin attached a claim that is not this fact's: nothing was published",
@@ -426,7 +424,6 @@ impl ApiHandler for Bridge {
         };
         match wallet
             .request_payment(
-                transaction.handle(),
                 coin.token,
                 text,
                 from,
