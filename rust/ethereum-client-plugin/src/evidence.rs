@@ -461,7 +461,7 @@ pub fn receipt_steps(
     }
     let mut witness = wire::Proof::Receipt(wire::Log {
         root: built.root,
-        transaction: place as u64,
+        transaction_index: place as u64,
         log: 0,
         nodes: built.nodes,
     });
@@ -471,7 +471,7 @@ pub fn receipt_steps(
         let wire::Proof::Receipt(log) = &mut witness else { unreachable!() };
         log.log = deposit.log;
         let fact = ethrelay_core::receipt_bytes(
-            log.root, log.transaction, log.log, log.nodes.iter().map(Vec::as_slice),
+            log.root, log.transaction_index, log.log, log.nodes.iter().map(Vec::as_slice),
         ).map_err(|why| {
             format!("the receipt's proof is not one the relay's validator takes: {why}")
         })?;
