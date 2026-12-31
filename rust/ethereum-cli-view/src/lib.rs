@@ -372,7 +372,7 @@ impl ViewHandler for View {
 
 psibase_client_plugin::export! {
     // (It opens live queries: a request answered more than once.)
-    contract: 2,
+    contract: 4,
     interfaces: [],
     tables: [],
     dispatch: |m: pcp::Incoming| async move {

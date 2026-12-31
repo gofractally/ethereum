@@ -4,7 +4,7 @@
 
 use crate::api::{self, coin_text, eth, EthCall, WEI_PER_UNIT};
 use crate::queries;
-use psibase_client_plugin::{Error, Result};
+use psibase_client_plugin::{method, Error, MethodNumber, Result};
 
 // ---------------------------------------------------------------- addresses
 
@@ -346,7 +346,7 @@ const _: () = assert!(MAX_FACT + ethrelay_core::MAX_WITNESS <= MAX_STEP);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
     /// The bridge's action: `relay`, `register`, `deposit` or `complete`.
-    pub method: &'static str,
+    pub method: MethodNumber,
     /// Its arguments, packed as the service takes them.
     pub args: Vec<u8>,
     /// The typed relay fact: what the action carries, and what
@@ -423,7 +423,7 @@ pub(crate) fn packed_step(
             }
             // The service's `relay(fact: Fact, child: Option<Hash>)`.
             (
-                "relay",
+                method!("relay"),
                 psio::to_pssz(&(&fact, None::<ethrelay_core::Hash>)),
                 format!(
                     "Ethereum finality published: slot {} ({carried})",
@@ -436,7 +436,7 @@ pub(crate) fn packed_step(
                 return Err(Error::new("a block header names no block or batch"));
             }
             (
-                "relay",
+                method!("relay"),
                 psio::to_pssz(&(&fact, child)),
                 format!(
                     "Ethereum block {} published ({carried})",
@@ -456,7 +456,7 @@ pub(crate) fn packed_step(
             match (batch, &fact) {
                 // The service's `complete(batch: u64, block: Hash, fact: Fact)`.
                 (Some(batch), _) => (
-                    "complete",
+                    method!("complete"),
                     psio::to_pssz(&(batch, block, &fact)),
                     format!("Batch {batch}'s execution on Ethereum published ({carried})"),
                 ),
@@ -473,7 +473,7 @@ pub(crate) fn packed_step(
                         ))
                     })?;
                     (
-                        "register",
+                        method!("register"),
                         psio::to_pssz(&(block, &fact)),
                         format!(
                             "The vault's registration of the coin at 0x{} published ({carried})",
@@ -483,7 +483,7 @@ pub(crate) fn packed_step(
                 }
                 // The service's `deposit(block: Hash, fact: Fact)`.
                 (None, _) => (
-                    "deposit",
+                    method!("deposit"),
                     psio::to_pssz(&(block, &fact)),
                     format!("Deposit proof published ({carried})"),
                 ),

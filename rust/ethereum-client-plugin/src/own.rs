@@ -1703,7 +1703,7 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
         // be published in its name, and at its cost. None is.)
         wallet::still(&user)?;
         match published {
-            Ok(applied) => ids.push(applied.id),
+            Ok(applied) => ids.push(applied.id.map(psio::to_hex_lower).unwrap_or_default()),
             Err(error) => {
                 failure = Some((n, error));
                 break;

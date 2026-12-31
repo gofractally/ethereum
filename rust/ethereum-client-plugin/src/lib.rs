@@ -221,10 +221,10 @@ async fn held_now(user: &str, token: u32) -> Result<u64> {
 /// it, or, where no events are sent, it is read again.
 async fn send(action: psibase::Action) -> Result<String> {
     let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData);
+    transaction.add(action.method, action.rawData);
     let applied = transaction.submit().await?;
     live::own_command();
-    Ok(applied.id)
+    Ok(applied.id.map(psio::to_hex_lower).unwrap_or_default())
 }
 
 /// The same, for something the user did that shows at once: it shows as
@@ -232,12 +232,12 @@ async fn send(action: psibase::Action) -> Result<String> {
 /// transaction is refused.
 async fn send_shown(action: psibase::Action, did: Did) -> Result<String> {
     let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData);
+    transaction.add(action.method, action.rawData);
     let shown = live::begin(did);
     match transaction.submit().await {
         Ok(applied) => {
             live::applied(shown, applied.block.as_ref().map(|block| block.number));
-            Ok(applied.id)
+            Ok(applied.id.map(psio::to_hex_lower).unwrap_or_default())
         }
         Err(error) => {
             live::refused(shown);
@@ -430,14 +430,14 @@ impl ApiHandler for Bridge {
             }
         }
         transaction
-            .add(action.method.to_string(), action.rawData)
+            .add(action.method, action.rawData)
             .await?;
         // (Shown from here: the wallet has agreed, and the request is sent.)
         let shown = live::begin(did);
         match transaction.submit().await {
             Ok(applied) => {
                 live::applied(shown, applied.block.as_ref().map(|block| block.number));
-                Ok(applied.id)
+                Ok(applied.id.map(psio::to_hex_lower).unwrap_or_default())
             }
             Err(error) => {
                 live::refused(shown);
@@ -489,7 +489,7 @@ impl ApiHandler for Bridge {
             // A step waits for the one before it to be applied: a header
             // is relayed onto what the last one made known.
             match publish(proof).await {
-                Ok(applied) => ids.push(applied.id),
+                Ok(applied) => ids.push(applied.id.map(psio::to_hex_lower).unwrap_or_default()),
                 Err(error) => {
                     // The same kind of failure, saying where it stopped.
                     let said = |text: String| {
@@ -685,7 +685,7 @@ impl ApiHandler for Bridge {
 
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     // (The wallet's own, kept on the device: public addresses, the
     // person's choices of nodes, the coins they added, what was sent,
