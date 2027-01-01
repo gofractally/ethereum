@@ -214,10 +214,10 @@
     },
     "libraries/ethrelay": {
       "publisher": "ethrelay",
-      "handle": "bafybeicldxlm7uvrccb2ppwaujhgo2vj4xql72z4t4rmhfu55ofcz2fhpm",
-      "revision": "3816c7eca917c054edfe7dd07757cb393f1e69eb",
+      "handle": "bafybeihtcajpkxsp5abwm5kg2nxuwau2cnj42kmzgy57xwqwftli5q34iq",
+      "revision": "2f6905e100f77f3068f02c249861831d0d937b37",
       "locations": [
-        "https://github.com/gofractally/eth-relay/tree/3816c7eca917c054edfe7dd07757cb393f1e69eb/libraries/ethrelay"
+        "https://github.com/gofractally/eth-relay/tree/2f6905e100f77f3068f02c249861831d0d937b37/libraries/ethrelay"
       ]
     },
     "libraries/ethrelay-client-api": {
