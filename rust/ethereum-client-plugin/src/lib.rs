@@ -685,7 +685,7 @@ impl ApiHandler for Bridge {
 
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag],
     // (The wallet's own, kept on the device: public addresses, the
     // person's choices of nodes, the coins they added, what was sent,
